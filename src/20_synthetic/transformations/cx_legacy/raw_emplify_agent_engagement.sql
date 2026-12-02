@@ -7,12 +7,15 @@
 -- scorecards use, so high-performing agents tend to have high engagement
 -- (a known correlation in CX operations research).
 
+-- Notes:
+-- agent_id matches raw_interaction.agent_id.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_emplify_agent_engagement (
   CONSTRAINT non_null_engagement_id EXPECT (engagement_id IS NOT NULL),
   CONSTRAINT non_null_agent_id      EXPECT (agent_id IS NOT NULL),
   CONSTRAINT valid_score            EXPECT (engagement_score BETWEEN 0 AND 100)
 )
-COMMENT 'Emplify quarterly agent engagement scores. 200 agents x 8 quarters = 1,600 rows. Agent-quality bias is the dominant driver of engagement score (high performers more engaged). PK: engagement_id. agent_id matches raw_interaction.agent_id.'
+COMMENT 'One row per contact-center agent and quarter: Emplify employee-engagement scores.'
 AS
 
 WITH

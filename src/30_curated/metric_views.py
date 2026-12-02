@@ -67,7 +67,7 @@ print("\nCreating helper views...")
 
 spark.sql(f"""
 CREATE OR REPLACE VIEW `{catalog}`.`{schema}`.`v_reliability_base`
-COMMENT 'Helper view for metric_reliability. fact_outage_customer_impact plus the served-customer denominators (territory_customer_count = current occupied premises, county_customer_count = current occupied premises per county) needed for SAIDI/SAIFI, which a metric view cannot compute directly since it cannot join a second fact at query time.'
+COMMENT 'One row per customer interruption, with the served-customer counts (occupied premises in the territory and in its county) that metric_reliability divides by.'
 AS
 SELECT
   i.*,
@@ -99,10 +99,11 @@ print("  ✓ v_reliability_base")
 
 METRIC_VIEWS: dict[str, str] = {
     # ────────────────────────────────────────────────────────────────
+    # Feeds EE marketing segment targeting and the CSR view's usage chart.
     "metric_usage": f"""
 version: 1.1
 source: {catalog}.{schema}.fact_meter_readings_monthly
-comment: "Customer usage metrics. Monthly kWh, peer-group benchmarks (kWh/sqft via join to dim_premise), and DER component breakdown. Drives EE marketing segment targeting and the CSR view usage chart."
+comment: "Monthly electricity use by customer segment, building type and county, with kWh per square foot and the EV, solar PV and heat-pump share."
 joins:
   - name: dim_customer
     source: {catalog}.{schema}.dim_customer
@@ -113,28 +114,28 @@ joins:
 dimensions:
   - name: Customer Class
     expr: dim_customer.customer_class
-    comment: "Residential vs Commercial vs Industrial."
+    comment: "Residential | Commercial."
   - name: Building Subtype
     expr: dim_premise.building_subtype
-    comment: "ResStock-aligned building type (e.g. Single-Family Detached, Multi-Family, SmallOffice)."
+    comment: "Building type, e.g. Single-Family Detached, Multi-Family, SmallOffice."
   - name: Sqft Band
     expr: dim_premise.sqft_band
-    comment: "Premise square-footage band; the peer-group benchmark grouping."
+    comment: "Floor-area band of the premise; with building type, it defines the peer group."
   - name: Income Band
     expr: dim_customer.income_band
-    comment: "Household income band (disclosed signal)."
+    comment: "Household income band, under_25k | 25k_50k | 50k_100k | 100k_200k | over_200k."
   - name: Engagement Tier
     expr: dim_customer.engagement_tier
     comment: "Digital engagement tier: high | medium | low."
   - name: High User Flag
     expr: dim_customer.high_user_flag
-    comment: "Customer flagged as a high energy user relative to peers."
+    comment: "Average monthly kWh above the 75th percentile of the peer group (same building type and floor-area band)."
   - name: Payment Stressed Flag
     expr: dim_customer.payment_stressed_flag
-    comment: "Customer flagged as payment-stressed from trailing 12mo billing history."
+    comment: "Any unpaid or partial bill in the trailing 12 months, or a previous balance over $200."
   - name: County
     expr: dim_premise.county
-    comment: "Service county."
+    comment: "County of the premise."
   - name: Year
     expr: source.year
     comment: "Calendar year of the meter reading."
@@ -144,34 +145,34 @@ dimensions:
 measures:
   - name: Customer Count
     expr: COUNT(DISTINCT source.customer_id)
-    comment: "Distinct customers with a meter reading in the sliced period."
+    comment: "Distinct customers with a meter reading in the slice."
   - name: Total kWh Delivered
     expr: SUM(source.kwh_delivered)
-    comment: "Sum of grid-delivered kWh (consumption)."
+    comment: "kWh delivered from the grid (consumption)."
   - name: Total kWh Received
     expr: SUM(source.kwh_received)
-    comment: "Sum of kWh received back to the grid (export, e.g. from PV)."
+    comment: "kWh exported back to the grid, e.g. from solar PV."
   - name: Avg Monthly kWh
     expr: AVG(source.kwh_delivered)
-    comment: "Average monthly kWh delivered per reading."
+    comment: "Average kWh delivered per monthly reading."
   - name: Avg kWh per Sqft
     expr: SUM(source.kwh_delivered) / NULLIF(SUM(dim_premise.sqft), 0)
-    comment: "Energy Use Intensity (EUI) — the ENERGY STAR / building-benchmarking convention for kWh delivered per square foot. Useful for peer comparisons."
+    comment: "Energy use intensity (EUI): kWh delivered per square foot of floor area, the ENERGY STAR benchmarking convention."
   - name: Total kWh EV
     expr: SUM(source.kwh_ev)
-    comment: "Sum of kWh attributable to EV charging load (DER component breakdown)."
+    comment: "kWh from EV charging."
   - name: Total kWh PV
     expr: SUM(source.kwh_pv)
-    comment: "Sum of kWh attributable to on-site solar PV production/offset (DER component breakdown)."
+    comment: "kWh produced or offset by on-site solar PV."
   - name: Total kWh HP
     expr: SUM(source.kwh_hp)
-    comment: "Sum of kWh attributable to heat-pump load (DER component breakdown)."
+    comment: "kWh used by heat pumps."
 """,
     # ────────────────────────────────────────────────────────────────
     "metric_complaints": f"""
 version: 1.1
 source: {catalog}.{schema}.fact_customer_complaints
-comment: "Complaint metrics. Counts, resolution rates, sentiment mix, and complaint drivers (bill shock vs outage vs service). Filterable by archetype-disclosed flags via dim_customer join."
+comment: "Complaint volume, resolution and sentiment by month, category, channel and customer segment."
 joins:
   - name: dim_customer
     source: {catalog}.{schema}.dim_customer
@@ -179,59 +180,59 @@ joins:
 dimensions:
   - name: Category
     expr: source.category
-    comment: "Top-level complaint category (e.g. billing, outage, service)."
+    comment: "outage | billing | billing_process | customer_service | service_quality | program."
   - name: Sub Category
     expr: source.sub_category
-    comment: "Complaint sub-category, one level of detail below Category."
+    comment: "Specific issue within the category, e.g. high_bill_dispute."
   - name: Channel
     expr: source.channel
-    comment: "Channel the complaint was filed through (phone, web, email, etc.)."
+    comment: "How the complaint came in: phone | online_chat | email | in_person | social_media | mail."
   - name: Severity
     expr: source.severity
-    comment: "Complaint severity as logged at intake."
+    comment: "low | medium | high, as logged at intake."
   - name: Sentiment
     expr: source.sentiment_label
-    comment: "NLP-derived sentiment label of the complaint verbatim."
+    comment: "Sentiment of the complaint text: very_negative | negative | mixed."
   - name: Resolution Status
     expr: source.resolution_status
-    comment: "Current resolution status: open | resolved | escalated."
+    comment: "open | resolved | escalated, as of now."
   - name: Verbatim Language
     expr: source.verbatim_language
-    comment: "Language the complaint verbatim was written/spoken in."
+    comment: "Language of the complaint text (ISO code, e.g. en, es)."
   - name: Complaint Month
     expr: DATE_TRUNC('MONTH', source.complaint_date)
-    comment: "Calendar month the complaint was filed."
+    comment: "Month the complaint was filed."
   - name: Customer Class
     expr: dim_customer.customer_class
-    comment: "Residential vs Commercial vs Industrial."
+    comment: "Residential | Commercial."
   - name: Engagement Tier
     expr: dim_customer.engagement_tier
     comment: "Digital engagement tier: high | medium | low."
   - name: Payment Stressed Flag
     expr: dim_customer.payment_stressed_flag
-    comment: "Customer flagged as payment-stressed from trailing 12mo billing history."
+    comment: "Any unpaid or partial bill in the trailing 12 months, or a previous balance over $200."
   - name: High User Flag
     expr: dim_customer.high_user_flag
-    comment: "Customer flagged as a high energy user relative to peers."
+    comment: "Average monthly kWh above the 75th percentile of the peer group (same building type and floor-area band)."
   - name: Language Preference
     expr: dim_customer.language_preference
-    comment: "Customer's preferred language on file, for comparison against Verbatim Language."
+    comment: "Customer's preferred language on file, to compare with Verbatim Language."
 measures:
   - name: Complaint Count
     expr: COUNT(1)
     comment: "Total complaints filed."
   - name: Distinct Customers Complaining
     expr: COUNT(DISTINCT source.customer_id)
-    comment: "Distinct customers with at least one complaint in the sliced period."
+    comment: "Distinct customers with at least one complaint in the slice."
   - name: Resolved Count
     expr: SUM(CASE WHEN source.resolution_status = 'resolved' THEN 1 ELSE 0 END)
-    comment: "Complaints currently in resolved status."
+    comment: "Complaints now resolved."
   - name: Escalated Count
     expr: SUM(CASE WHEN source.resolution_status = 'escalated' THEN 1 ELSE 0 END)
-    comment: "Complaints currently in escalated status."
+    comment: "Complaints now escalated."
   - name: Open Count
     expr: SUM(CASE WHEN source.resolution_status = 'open' THEN 1 ELSE 0 END)
-    comment: "Complaints currently in open status."
+    comment: "Complaints still open."
   - name: Avg Resolution Minutes
     expr: AVG(source.resolution_minutes)
     comment: "Average minutes from complaint intake to resolution."
@@ -240,16 +241,22 @@ measures:
     comment: "Share of complaints resolved."
   - name: Very Negative Share
     expr: SUM(CASE WHEN source.sentiment_label = 'very_negative' THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(1), 0)
-    comment: "Share of complaints with a very-negative sentiment label."
+    comment: "Share of complaints with very_negative sentiment."
 """,
     # ────────────────────────────────────────────────────────────────
     # IEEE 1366-2022 reliability measures with a real served-customer
     # denominator (v_reliability_base). County comes baked onto
     # v_reliability_base, which needs it for the county denominator anyway.
+    # SAIDI/SAIFI are contribution measures: unsliced they equal the system
+    # values; sliced (cause, weather, month, circuit) each row is that slice's
+    # contribution to the system total, the standard 'SAIDI by cause'
+    # decomposition. County SAIDI alone re-slices its denominator. Not modelled:
+    # ASAI (= 1 - SAIDI/525600 for an annual slice, a downstream calc) and
+    # MAIFI (the generator has no sub-5-minute interruptions).
     "metric_reliability": f"""
 version: 1.1
 source: {catalog}.{schema}.v_reliability_base
-comment: "Reliability metrics per IEEE 1366-2022. SAIDI/SAIFI/CAIDI are computed against the real served-customer population (v_reliability_base), not left as an unsliceable numerator. SAIDI/SAIFI are CONTRIBUTION measures: unsliced they equal system-wide SAIDI/SAIFI; sliced (by cause, weather, month, circuit) each row is that slice's contribution to the system total — the standard 'SAIDI by cause' decomposition. County SAIDI is the one measure meant to be re-sliced by a shrinking denominator, and is valid ONLY when grouped by County. ASAI (service availability) = 1 - SAIDI/525600 for an annual slice — a downstream calc, not modeled as a measure. MAIFI (momentary interruption frequency) is not modeled: the synthetic generator has no sub-5-minute interruption data."
+comment: "IEEE 1366 reliability: SAIDI, SAIFI, CAIDI, CMI. Unsliced, SAIDI and SAIFI are system-wide; sliced, each row is that slice's share of the system total. County SAIDI is valid only by County."
 joins:
   - name: outage
     source: {catalog}.{schema}.fact_outage_events
@@ -257,65 +264,65 @@ joins:
 dimensions:
   - name: Circuit
     expr: source.circuit_id
-    comment: "Distribution circuit identifier."
+    comment: "Distribution circuit the outage was on."
   - name: County
     expr: source.county
-    comment: "Service county of the affected premise."
+    comment: "County of the affected premise."
   - name: Cause Code
     expr: outage.cause_code
-    comment: "Root cause of the outage event (e.g. weather, equipment failure, vegetation)."
+    comment: "Root cause: equipment_failure | vegetation | weather | animal | vehicle | planned_maintenance | unknown."
   - name: Weather Category
     expr: outage.weather_category
-    comment: "Weather condition at the time of the outage event."
+    comment: "Weather at the time: clear | wind_storm | ice_storm | severe_weather | heat_wave."
   - name: Is Major Event Day
     expr: outage.is_major_event_day
-    comment: "IEEE 1366 Major Event Day flag — excluded from the blue-sky (excl MED) variants below per the 2.5-beta method."
+    comment: "IEEE 1366 Major Event Day (2.5-beta method); the excl MED measures leave these days out."
   - name: Duration Bucket
     expr: outage.duration_bucket
-    comment: "Bucketed outage duration (event-level, from fact_outage_events)."
+    comment: "Duration of the outage event: short_<=30m | medium_31_120m | long_2_6h | extended_6_24h | major_24h_plus."
   - name: Outage Month
     expr: DATE_TRUNC('MONTH', source.affected_start)
-    comment: "Calendar month the customer impact began."
+    comment: "Month the customer's interruption began."
   - name: Priority Restoration
     expr: source.priority_restoration_flag
-    comment: "Customer flagged for priority restoration (e.g. critical care, medical baseline)."
+    comment: "Customer restored first, e.g. critical care or medical baseline."
 measures:
   - name: Customer Interruptions (CI)
     expr: COUNT(1)
-    comment: "IEEE 1366 CI — count of sustained customer interruptions (impact rows)."
+    comment: "IEEE 1366 CI: sustained customer interruptions."
   - name: Customer Minutes Interrupted (CMI)
     expr: SUM(source.minutes_out)
-    comment: "IEEE 1366 CMI — total customer-minutes of sustained interruption."
+    comment: "IEEE 1366 CMI: total customer-minutes of sustained interruption."
   - name: SAIDI
     expr: SUM(source.minutes_out) / MAX(source.territory_customer_count)
-    comment: "System Average Interruption Duration Index (IEEE 1366). Unsliced = system SAIDI (minutes per served customer); sliced = that slice's contribution to system SAIDI."
+    comment: "Interruption minutes per served customer (IEEE 1366). Unsliced, the system SAIDI; sliced, that slice's contribution to it."
   - name: SAIDI (excl MED)
     expr: SUM(source.minutes_out) FILTER (WHERE NOT outage.is_major_event_day) / MAX(source.territory_customer_count)
-    comment: "SAIDI excluding IEEE 1366 Major Event Days — the 2.5-beta 'blue-sky' reporting variant."
+    comment: "SAIDI without Major Event Days, the blue-sky reporting variant."
   - name: SAIFI
     expr: COUNT(1) / MAX(source.territory_customer_count)
-    comment: "System Average Interruption Frequency Index (IEEE 1366). Unsliced = system SAIFI (interruptions per served customer); sliced = contribution to system SAIFI."
+    comment: "Interruptions per served customer (IEEE 1366). Unsliced, the system SAIFI; sliced, that slice's contribution to it."
   - name: SAIFI (excl MED)
     expr: COUNT(1) FILTER (WHERE NOT outage.is_major_event_day) / MAX(source.territory_customer_count)
-    comment: "SAIFI excluding IEEE 1366 Major Event Days."
+    comment: "SAIFI without Major Event Days."
   - name: CAIDI (Avg Restoration Minutes)
     expr: AVG(source.minutes_out)
-    comment: "Customer Average Interruption Duration Index (IEEE 1366) = SAIDI/SAIFI by construction — the average restoration time per interruption."
+    comment: "Average restoration minutes per interruption (IEEE 1366 CAIDI = SAIDI / SAIFI)."
   - name: County SAIDI
     expr: SUM(source.minutes_out) / MAX(source.county_customer_count)
-    comment: "SAIDI using the per-county served-customer count as denominator. VALID ONLY when grouped by County — an unsliced or non-county grouping produces a meaningless number."
+    comment: "SAIDI over each county's served customers. Valid only when grouped by County; any other grouping gives a meaningless number."
   - name: Distinct Outages
     expr: COUNT(DISTINCT source.outage_id)
-    comment: "Distinct outage events contributing to the sliced impact rows."
+    comment: "Distinct outage events in the slice."
   - name: Distinct Customers Affected
     expr: COUNT(DISTINCT source.customer_id)
-    comment: "Distinct customers with at least one sustained interruption in the sliced period."
+    comment: "Distinct customers with at least one sustained interruption in the slice."
 """,
     # ────────────────────────────────────────────────────────────────
     "metric_nps": f"""
 version: 1.1
 source: {catalog}.{schema}.fact_survey_responses
-comment: "NPS metrics. Promoter / passive / detractor counts and the computed NPS score. Filterable by source_system (Qualtrics NPS vs CSAT vs SQM) and customer attrs."
+comment: "Net Promoter Score and promoter, passive and detractor counts by survey source, survey type, month and customer segment."
 joins:
   - name: dim_customer
     source: {catalog}.{schema}.dim_customer
@@ -323,28 +330,28 @@ joins:
 dimensions:
   - name: Source System
     expr: source.source_system
-    comment: "Survey platform of record (e.g. Qualtrics NPS, CSAT, SQM)."
+    comment: "Survey platform: qualtrics | sqm."
   - name: Survey Type
     expr: source.survey_type
-    comment: "Survey instrument type."
+    comment: "nps_relationship | csat_transactional | sqm_call_evaluation."
   - name: NPS Bucket
     expr: source.nps_bucket
     comment: "Respondent bucket: promoter | passive | detractor."
   - name: Response Month
     expr: DATE_TRUNC('MONTH', source.response_date)
-    comment: "Calendar month the survey was completed."
+    comment: "Month the survey was completed."
   - name: Customer Class
     expr: dim_customer.customer_class
-    comment: "Residential vs Commercial vs Industrial."
+    comment: "Residential | Commercial."
   - name: Engagement Tier
     expr: dim_customer.engagement_tier
     comment: "Digital engagement tier: high | medium | low."
   - name: Payment Stressed Flag
     expr: dim_customer.payment_stressed_flag
-    comment: "Customer flagged as payment-stressed from trailing 12mo billing history."
+    comment: "Any unpaid or partial bill in the trailing 12 months, or a previous balance over $200."
   - name: Churn Risk Band
     expr: dim_customer.churn_risk_band
-    comment: "Modeled churn risk: high | medium | low."
+    comment: "Churn risk from the legacy CRM score: high | medium | low."
 measures:
   - name: Response Count
     expr: COUNT(1)
@@ -362,10 +369,10 @@ measures:
     expr: 100.0 * (SUM(CASE WHEN source.nps_bucket = 'promoter' THEN 1 ELSE 0 END)
                   - SUM(CASE WHEN source.nps_bucket = 'detractor' THEN 1 ELSE 0 END))
           / NULLIF(COUNT(1), 0)
-    comment: "Standard Bain/Satmetrix NPS formula: 100 * (promoters - detractors) / total responses."
+    comment: "100 x (promoters - detractors) / responses, the standard NPS formula (-100 to 100)."
   - name: Avg Score
     expr: AVG(source.score_0_10)
-    comment: "Average 0-10 recommend-likelihood score."
+    comment: "Average likelihood-to-recommend score, 0-10."
 """,
     # ────────────────────────────────────────────────────────────────
     # County and Account Tenure Band are included so csat_by_segment.sql
@@ -376,10 +383,13 @@ measures:
     # MAX()-wrapped correlated scalar subquery instead
     # (dim_premise.premise_id is a PK, so MAX() over the single matching
     # row is exact, not an approximation).
+    # csat_score_1_5 is set on every interaction, not only the ~10% surveyed in
+    # fact_survey_responses, so this is the complete CSAT series and the
+    # headline of the CSAT / Service & Experience view.
     "metric_csat": f"""
 version: 1.1
 source: {catalog}.{schema}.fact_csr_interactions
-comment: "Contact-center CSAT metrics. csat_score_1_5 is populated on every interaction (not just the ~10% independently surveyed via fact_survey_responses), so this is the complete, unsampled CSAT series — the headline for the CSAT / Service & Experience view. Top-2-box = score of 4 or 5."
+comment: "Contact-center CSAT (1-5) on every interaction, not only the surveyed sample, by queue, media, month and segment. Top-2-box = a score of 4 or 5."
 joins:
   - name: dim_customer
     source: {catalog}.{schema}.dim_customer
@@ -390,7 +400,7 @@ joins:
 dimensions:
   - name: Media Type
     expr: source.media_type
-    comment: "Interaction media: phone | chat | email."
+    comment: "voice | chat | email | sms."
   - name: Queue
     expr: source.queue
     comment: "Contact-center queue the interaction was routed to."
@@ -399,23 +409,23 @@ dimensions:
     comment: "Agent-logged outcome code for the interaction."
   - name: Interaction Month
     expr: DATE_TRUNC('MONTH', source.started_at)
-    comment: "Calendar month the interaction started."
+    comment: "Month the interaction started."
   - name: Customer Class
     expr: dim_customer.customer_class
-    comment: "Residential vs Commercial vs Industrial."
+    comment: "Residential | Commercial."
   - name: Rate Category
     expr: dim_account.rate_category
-    comment: "Residential vs Commercial rate category (dim_account.rate_category)."
+    comment: "Rate category of the account: Residential | Commercial | Other."
   - name: County
     expr: (SELECT MAX(p.county) FROM {catalog}.{schema}.account_current_premise acp JOIN {catalog}.{schema}.dim_premise p ON p.premise_id = acp.premise_id WHERE acp.account_id = dim_account.account_id)
-    comment: "Service county of the account's current premise (via account_current_premise seam)."
+    comment: "County of the account's current premise."
   - name: Account Tenure Band
     expr: dim_account.account_tenure_band
-    comment: "Account age band as of {as_of_date}: new_<1yr | 1-3yr | 3-10yr | 10+yr."
+    comment: "Account age as of {as_of_date}: new_<1yr | 1-3yr | 3-10yr | 10+yr."
 measures:
   - name: Response Count
     expr: COUNT(1)
-    comment: "Total interactions with a CSAT score."
+    comment: "Interactions with a CSAT score."
   - name: Avg CSAT 1-5
     expr: AVG(source.csat_score_1_5)
     comment: "Average CSAT score on a 1-5 scale."
@@ -424,13 +434,13 @@ measures:
     comment: "Interactions scoring 4 or 5 of 5."
   - name: Top2Box Rate
     expr: SUM(CASE WHEN source.csat_score_1_5 >= 4 THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(1), 0)
-    comment: "Headline CSAT metric: share of interactions scoring 4 or 5 of 5 (Top-2-Box, the ACSI / J.D. Power convention)."
+    comment: "Share of interactions scoring 4 or 5 of 5 (top-2-box, the ACSI and J.D. Power convention). The headline CSAT measure."
 """,
     # ────────────────────────────────────────────────────────────────
     "metric_fcr": f"""
 version: 1.1
 source: {catalog}.{schema}.fact_csr_interactions
-comment: "First Call Resolution metrics. Genesys interaction outcomes joined with agent + customer context. The headline KPI for the CCO scorecard."
+comment: "First call resolution, handle time, wait time and abandon rate for contact-center interactions, by queue, agent, team, media and month."
 joins:
   - name: dim_customer
     source: {catalog}.{schema}.dim_customer
@@ -444,41 +454,41 @@ dimensions:
     comment: "Contact-center queue the interaction was routed to."
   - name: Media Type
     expr: source.media_type
-    comment: "Interaction media: phone | chat | email."
+    comment: "voice | chat | email | sms."
   - name: Disposition Code
     expr: source.disposition_code
     comment: "Agent-logged outcome code for the interaction."
   - name: Interaction Source
     expr: source.interaction_source
-    comment: "Originating system for the interaction record."
+    comment: "Why the customer made contact: complaint | inquiry."
   - name: Interaction Month
     expr: DATE_TRUNC('MONTH', source.started_at)
-    comment: "Calendar month the interaction started."
+    comment: "Month the interaction started."
   - name: Agent
     expr: source.agent_id
-    comment: "Handling agent's natural key."
+    comment: "Agent number of the handling agent."
   - name: Team
     expr: dim_agent.team_id
     comment: "Handling agent's team."
   - name: Customer Class
     expr: dim_customer.customer_class
-    comment: "Residential vs Commercial vs Industrial."
+    comment: "Residential | Commercial."
 measures:
   - name: Interaction Count
     expr: COUNT(1)
     comment: "Total contact-center interactions."
   - name: FCR Count
     expr: SUM(CASE WHEN source.first_call_resolution_flag THEN 1 ELSE 0 END)
-    comment: "Interactions resolved on first contact (no transfer, resolved disposition)."
+    comment: "Interactions resolved on first contact: no transfer and a resolved disposition."
   - name: FCR Rate
     expr: SUM(CASE WHEN source.first_call_resolution_flag THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(1), 0)
-    comment: "First Call Resolution rate — the contact-center convention benchmark (~70-85% for utilities)."
+    comment: "Share of interactions resolved on first contact; utilities typically run 70-85%."
   - name: Avg Handle Time Seconds
     expr: AVG(source.handle_time_seconds)
-    comment: "Average Handle Time (AHT), seconds — the standard contact-center throughput measure."
+    comment: "Average handle time (AHT) in seconds."
   - name: Avg Wait Time Seconds
     expr: AVG(source.wait_time_seconds)
-    comment: "Average time a customer waited before being handled."
+    comment: "Average seconds a customer waited before an agent answered."
   - name: Abandon Rate
     expr: SUM(CASE WHEN source.abandoned_flag THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(1), 0)
     comment: "Share of interactions abandoned before being handled."
@@ -487,10 +497,17 @@ measures:
     comment: "Average CSAT score (1-5) on FCR-scoped interactions."
 """,
     # ────────────────────────────────────────────────────────────────
+    # Grain: fact_program_enrollment is one row per (customer, program,
+    # premise); every program is a physical install or service, so the
+    # per-record measures count installs. EM&V participation (enrolled /
+    # eligible) is cross-view: Distinct Premises Enrolled over
+    # metric_customer_base Service Locations Served (premise over premise), or
+    # Distinct Customers Enrolled over its Distinct Customers. Feeds the EE
+    # portfolio view and the CCO EE penetration tile.
     "metric_dsm_uptake": f"""
 version: 1.1
 source: {catalog}.{schema}.fact_program_enrollment
-comment: "DSM/EE program uptake metrics. Enrollment counts, completion rates, rebates paid, and kWh savings realized. Drives the EE marketing portfolio view and CCO EE penetration tile. GRAIN: fact_program_enrollment is one row per (customer, program, premise) — every program is a physical install/service, so the per-record measures (Enrollment Count, Total Rebates Paid, kWh saved) count actual installs; a multi-site customer contributes one per site. EM&V participation rate (enrolled / eligible) is a cross-metric-view calculation: divide either Distinct Premises Enrolled by metric_customer_base's Service Locations Served (premise-over-premise, matching grains) or Distinct Customers Enrolled by its customer count — the eligible denominator lives on the customer base, not the enrollment fact."
+comment: "Program enrollments, completions, rebates and claimed kWh savings; one enrollment per customer, program and premise. For participation, divide by metric_customer_base."
 joins:
   - name: dim_program
     source: {catalog}.{schema}.dim_program
@@ -501,68 +518,70 @@ joins:
 dimensions:
   - name: Program ID
     expr: source.program_id
-    comment: "Program natural key."
+    comment: "Program code."
   - name: Program Name
     expr: dim_program.program_name
-    comment: "Program display name."
+    comment: "Program name as shown to customers."
   - name: Program Type
     expr: dim_program.program_type
-    comment: "DSM/EE program category (e.g. rebate, time-of-use, weatherization)."
+    comment: "EE_rebate (efficiency rebate) | EE_grant (low-income weatherization) | audit (energy assessment) | DR_enrollment (demand response) | DER_incentive (solar) | rate_program (time-of-use rate)."
   - name: Customer Segment
     expr: dim_program.customer_segment
-    comment: "Program's target customer segment."
+    comment: "Who the program is for: residential | commercial."
   - name: Enrollment Status
     expr: source.enrollment_status
-    comment: "Current enrollment status: enrolled | completed | cancelled, etc."
+    comment: "active (ongoing) | completed."
   - name: Enrollment Month
     expr: DATE_TRUNC('MONTH', source.enrollment_date)
-    comment: "Calendar month of enrollment."
+    comment: "Month the customer enrolled."
   - name: Customer Class
     expr: dim_customer.customer_class
-    comment: "Residential vs Commercial vs Industrial."
+    comment: "Residential | Commercial."
   - name: Engagement Tier
     expr: dim_customer.engagement_tier
     comment: "Digital engagement tier: high | medium | low."
   - name: Income Band
     expr: dim_customer.income_band
-    comment: "Household income band (disclosed signal)."
+    comment: "Household income band, under_25k | 25k_50k | 50k_100k | 100k_200k | over_200k."
 measures:
   - name: Enrollment Count
     expr: COUNT(1)
-    comment: "Total enrollment records."
+    comment: "Enrollments: one per customer, program and premise, so a multi-site customer counts once per site."
   - name: Distinct Customers Enrolled
     expr: COUNT(DISTINCT source.customer_id)
-    comment: "Distinct customers enrolled — the customer-grain numerator of EM&V participation rate."
+    comment: "Distinct customers enrolled. Divided by metric_customer_base Distinct Customers, the customer participation rate."
   - name: Distinct Premises Enrolled
     expr: COUNT(DISTINCT source.premise_id)
-    comment: "Distinct premises enrolled — the premise-grain numerator of EM&V participation rate (matches metric_customer_base's Service Locations Served denominator)."
+    comment: "Distinct premises enrolled. Divided by metric_customer_base Service Locations Served, the premise participation rate."
   - name: Active Count
     expr: SUM(CASE WHEN source.enrollment_status = 'active' THEN 1 ELSE 0 END)
-    comment: "Enrollments currently in active status."
+    comment: "Enrollments now active."
   - name: Completion Count
     expr: SUM(CASE WHEN source.enrollment_status = 'completed' THEN 1 ELSE 0 END)
-    comment: "Enrollments that reached completed status."
+    comment: "Enrollments completed."
   - name: Dropped Count
     expr: SUM(CASE WHEN source.enrollment_status = 'dropped' THEN 1 ELSE 0 END)
-    comment: "Enrollments that were dropped/cancelled before completion."
+    comment: "Enrollments with status dropped. None in this dataset (statuses are active and completed), so always 0."
   - name: Completion Rate
     expr: SUM(CASE WHEN source.enrollment_status = 'completed' THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(1), 0)
-    comment: "Share of enrollments that reached completed status — the EM&V completion-rate KPI."
+    comment: "Share of enrollments completed (the EM&V completion rate)."
   - name: Total Rebates Paid
     expr: SUM(source.rebate_paid_usd)
-    comment: "Total program rebates paid, USD."
+    comment: "Rebates paid, USD."
   - name: Total kWh Saved Estimate
     expr: SUM(source.kwh_saved_estimate)
-    comment: "Program-estimated (claimed) kWh savings — NOT an EM&V-verified realization rate; no measured-savings data is modeled, so realization rate (measured / claimed) cannot be computed."
+    comment: "Annual kWh savings as claimed by the program, not measured, so a realization rate cannot be computed."
 """,
     # ────────────────────────────────────────────────────────────────
     # New. Replaces metric_tenure_at_premise — the actual asset is the full
     # temporal relationship web (bridge + customer + premise attrs), not
     # bare bridge math with no slicing dimensions.
+    # Tenure = days link_start_date to link_end_date, open links to as_of_date.
+    # Rate-switch history lives in dim_service_agreement (not modelled here).
     "metric_relationships": f"""
 version: 1.1
 source: {catalog}.{schema}.bridge_account_premise
-comment: "Customer<->account<->premise relationship lifecycle metrics off the effective-dated tenancy bridge: move-ins, move-outs (turnover), tenure, and current tenancy, sliceable by geography, building type, and customer class. Tenure = days link_start_date -> link_end_date (open links measured to the {as_of_date} as-of date). Rate-switch history lives in dim_service_agreement (not modeled here)."
+comment: "Move-ins, move-outs, turnover and tenure of account occupancy at premises, by county, building type and customer class. Open tenancies are measured to {as_of_date}."
 joins:
   - name: dim_customer
     source: {catalog}.{schema}.dim_customer
@@ -573,59 +592,59 @@ joins:
 dimensions:
   - name: Tenancy Type
     expr: source.tenancy_type
-    comment: "How the account occupies the premise (e.g. owner, tenant)."
+    comment: "owner_occupied | tenant | commercial | vacant."
   - name: Link Status
     expr: source.link_status
-    comment: "Current status of the tenancy link."
+    comment: "active | ended."
   - name: Is Current
     expr: source.is_current
-    comment: "True for the live tenancy link; false for a closed prior-customer link."
+    comment: "True for today's occupant; false for a past tenancy."
   - name: Move In Year
     expr: YEAR(source.link_start_date)
-    comment: "Calendar year the tenancy link began."
+    comment: "Year the tenancy began."
   - name: Move Out Year
     expr: YEAR(source.link_end_date)
-    comment: "Calendar year the tenancy link ended (NULL for open/current links)."
+    comment: "Year the tenancy ended; NULL while it is open."
   - name: Termination Reason
     expr: source.link_termination_reason
-    comment: "Why the tenancy link ended, when it has."
+    comment: "Why the tenancy ended, e.g. move_out | tenant_turnover; NULL while it is open."
   - name: County
     expr: dim_premise.county
-    comment: "Service county of the premise."
+    comment: "County of the premise."
   - name: Building Subtype
     expr: dim_premise.building_subtype
-    comment: "ResStock-aligned building type."
+    comment: "Building type, e.g. Single-Family Detached, Multi-Family, SmallOffice."
   - name: Customer Class
     expr: dim_customer.customer_class
-    comment: "Residential vs Commercial vs Industrial."
+    comment: "Residential | Commercial."
 measures:
   - name: Relationship Count
     expr: COUNT(1)
-    comment: "Total tenancy-link rows (both current and historical)."
+    comment: "Tenancies, current and past."
   - name: Distinct Customers
     expr: COUNT(DISTINCT source.customer_id)
-    comment: "Distinct customers appearing in the sliced links."
+    comment: "Distinct customers in the slice."
   - name: Distinct Premises
     expr: COUNT(DISTINCT source.premise_id)
-    comment: "Distinct premises appearing in the sliced links."
+    comment: "Distinct premises in the slice."
   - name: Distinct Accounts
     expr: COUNT(DISTINCT source.account_id)
-    comment: "Distinct billing accounts appearing in the sliced links."
+    comment: "Distinct billing accounts in the slice."
   - name: Move Outs (Turnover)
     expr: SUM(CASE WHEN source.link_end_date IS NOT NULL THEN 1 ELSE 0 END)
-    comment: "Ended links — move-outs / tenant turnover."
+    comment: "Tenancies that ended: move-outs and tenant turnover."
   - name: Turnover Rate
     expr: SUM(CASE WHEN source.link_end_date IS NOT NULL THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(1), 0)
-    comment: "Share of tenancy links that have ended (turned over)."
+    comment: "Share of tenancies that have ended."
   - name: Current Customer Count
     expr: SUM(CASE WHEN source.is_current THEN 1 ELSE 0 END)
-    comment: "Links representing the live, current customer."
+    comment: "Tenancies of today's occupants."
   - name: Avg Tenure Days
     expr: AVG(DATEDIFF(COALESCE(source.link_end_date, DATE'{as_of_date}'), source.link_start_date))
-    comment: "Average tenancy tenure in days; open links measured to the {as_of_date} as-of date."
+    comment: "Average tenancy length in days; open tenancies run to {as_of_date}."
   - name: Median Tenure Days
     expr: MEDIAN(DATEDIFF(COALESCE(source.link_end_date, DATE'{as_of_date}'), source.link_start_date))
-    comment: "Median tenancy tenure in days — robust to the long tail of very-long-tenure links that skews the average."
+    comment: "Median tenancy length in days, less skewed by very long tenancies than the average."
 """,
     # ────────────────────────────────────────────────────────────────
     # New. The keystone denominator view: every "% of customers" KPI in the
@@ -636,7 +655,7 @@ measures:
 version: 1.1
 source: {catalog}.{schema}.bridge_account_premise
 filter: source.is_current
-comment: "The CURRENT customer base at service-location grain (one row per occupied premise — matches the exec map counting grain, NOT distinct customers; a multi-site customer has one row per site). Denominators for penetration/percentage KPIs (payment-stressed rate, EM&V participation rate, complaints per 1k) live here."
+comment: "The current customer base, one row per occupied premise (a multi-site customer counts once per site). The denominators for rates such as payment-stressed share and program participation."
 joins:
   - name: dim_customer
     source: {catalog}.{schema}.dim_customer
@@ -647,74 +666,74 @@ joins:
 dimensions:
   - name: Customer Class
     expr: dim_customer.customer_class
-    comment: "Residential vs Commercial vs Industrial."
+    comment: "Residential | Commercial."
   - name: County
     expr: dim_premise.county
-    comment: "Service county of the premise."
+    comment: "County of the premise."
   - name: Usage Band
     expr: dim_customer.usage_band
-    comment: "Trailing-12mo usage band relative to peers: high | medium | low."
+    comment: "Trailing 12-month use vs the peer group: low (below p25) | medium | high (above p75)."
   - name: Engagement Tier
     expr: dim_customer.engagement_tier
     comment: "Digital engagement tier: high | medium | low."
   - name: Income Band
     expr: dim_customer.income_band
-    comment: "Household income band (disclosed signal)."
+    comment: "Household income band, under_25k | 25k_50k | 50k_100k | 100k_200k | over_200k."
   - name: Churn Risk Band
     expr: dim_customer.churn_risk_band
-    comment: "Modeled churn risk: high | medium | low."
+    comment: "Churn risk from the legacy CRM score: high | medium | low."
   - name: Building Subtype
     expr: dim_premise.building_subtype
-    comment: "ResStock-aligned building type."
+    comment: "Building type, e.g. Single-Family Detached, Multi-Family, SmallOffice."
   - name: Payment Stressed Flag
     expr: dim_customer.payment_stressed_flag
-    comment: "Customer flagged as payment-stressed from trailing 12mo billing history."
+    comment: "Any unpaid or partial bill in the trailing 12 months, or a previous balance over $200."
   - name: Critical Care Flag
     expr: dim_customer.critical_care_flag
-    comment: "Customer registered for critical-care / priority-restoration status."
+    comment: "Customer registered for critical care (priority restoration)."
   - name: LIHEAP Eligible
     expr: dim_customer.liheap_eligible
-    comment: "Customer eligible for the Low Income Home Energy Assistance Program."
+    comment: "Eligible for the Low Income Home Energy Assistance Program."
   - name: High User Flag
     expr: dim_customer.high_user_flag
-    comment: "Customer flagged as a high energy user relative to peers."
+    comment: "Average monthly kWh above the 75th percentile of the peer group (same building type and floor-area band)."
 measures:
   - name: Service Locations Served
     expr: COUNT(1)
-    comment: "Current customer base at service-location grain — one row per occupied premise. The exec map counting convention."
+    comment: "Occupied premises today, the map's counting unit. The denominator for premise-grain rates."
   - name: Distinct Customers
     expr: COUNT(DISTINCT source.customer_id)
-    comment: "Current customer base at entity grain — multi-site customers collapse to one. Differs from Service Locations Served when a customer occupies multiple premises."
+    comment: "Distinct current customers; a multi-site customer counts once, so this can be below Service Locations Served."
   - name: Payment Stressed Count
     expr: SUM(CASE WHEN dim_customer.payment_stressed_flag THEN 1 ELSE 0 END)
-    comment: "Service locations with a payment-stressed customer."
+    comment: "Occupied premises with a payment-stressed customer."
   - name: Payment Stressed Rate
     expr: SUM(CASE WHEN dim_customer.payment_stressed_flag THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(1), 0)
-    comment: "Share of the current customer base flagged payment-stressed."
+    comment: "Share of occupied premises with a payment-stressed customer."
   - name: Churn High Count
     expr: SUM(CASE WHEN dim_customer.churn_risk_band = 'high' THEN 1 ELSE 0 END)
-    comment: "Service locations with a high modeled churn-risk customer."
+    comment: "Occupied premises with a high churn-risk customer."
   - name: Churn High Rate
     expr: SUM(CASE WHEN dim_customer.churn_risk_band = 'high' THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(1), 0)
-    comment: "Share of the current customer base flagged high churn risk."
+    comment: "Share of occupied premises with a high churn-risk customer."
   - name: Critical Care Count
     expr: SUM(CASE WHEN dim_customer.critical_care_flag THEN 1 ELSE 0 END)
-    comment: "Service locations with a critical-care registered customer."
+    comment: "Occupied premises with a critical-care customer."
   - name: LIHEAP Eligible Count
     expr: SUM(CASE WHEN dim_customer.liheap_eligible THEN 1 ELSE 0 END)
-    comment: "Service locations with a LIHEAP-eligible customer."
+    comment: "Occupied premises with a LIHEAP-eligible customer."
   - name: High Engagement Rate
     expr: SUM(CASE WHEN dim_customer.engagement_tier = 'high' THEN 1.0 ELSE 0.0 END) / NULLIF(COUNT(1), 0)
-    comment: "Share of the current customer base in the high digital-engagement tier."
+    comment: "Share of occupied premises whose customer is in the high digital-engagement tier."
   - name: Avg Digital Adoption
     expr: AVG(dim_customer.digital_adoption_score)
-    comment: "Average digital-adoption score (0-100) across the current customer base."
+    comment: "Average digital adoption score (0-100): autopay, paperless, mobile app, portal use and program participation."
   - name: Total Outage Minutes (90d)
     expr: SUM(dim_customer.recent_outage_minutes_90d)
-    comment: "Sum of each customer's trailing-90-day outage-minute exposure."
+    comment: "Trailing 90-day outage minutes of each premise's customer, summed over occupied premises."
   - name: Total Complaints (90d)
     expr: SUM(dim_customer.recent_complaint_count_90d)
-    comment: "Sum of each customer's trailing-90-day complaint count."
+    comment: "Trailing 90-day complaints of each premise's customer, summed over occupied premises."
 """,
 }
 

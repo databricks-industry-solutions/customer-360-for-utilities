@@ -1,10 +1,13 @@
 -- LIHEAP Enrollment — Low-Income Home Energy Assistance Program.
 -- Federal program; eligibility is income-based. We enrolled at ~40%
 -- of liheap_eligible customers per federal fiscal year (Oct 1 - Sep 30).
--- ~5-7K rows total across two program years.
 --
 -- Benefit amounts vary by state allocation and household need. We model
 -- $200-800 per enrollment (typical Michigan range).
+
+-- Notes:
+-- One row per (eligible current customer, program year); prior customers are
+-- excluded.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_liheap_enrollment (
   CONSTRAINT non_null_enrollment_id  EXPECT (enrollment_id IS NOT NULL),
@@ -12,7 +15,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_liheap_enrollment (
   CONSTRAINT valid_status            EXPECT (benefit_status IN ('approved','pending','denied')),
   CONSTRAINT positive_benefit        EXPECT (benefit_amount_usd > 0 OR benefit_status != 'approved')
 )
-COMMENT 'LIHEAP enrollment. One row per (eligible current customer, program year); prior-customer customers excluded. ~40% of liheap_eligible customers enroll each year. Drives compliance + vulnerable-customer reporting. PK: enrollment_id. FK: customer_id -> raw_customer.'
+COMMENT 'One row per eligible current customer and program year enrolled in LIHEAP (federal energy bill assistance for low-income households).'
 AS
 
 WITH

@@ -28,7 +28,7 @@ CREATE OR REFRESH MATERIALIZED VIEW meter_installation (
   CONSTRAINT fk_mi_service_point FOREIGN KEY (service_point_id) REFERENCES dim_service_point (service_point_id) NOT ENFORCED RELY,
   CONSTRAINT fk_mi_premise FOREIGN KEY (premise_id) REFERENCES dim_premise (premise_id) NOT ENFORCED RELY
 )
-COMMENT 'Meter Installation effective-dated bridge. Places a meter on a service point for a [installation_date, removal_date) window — captures meter swaps at a stable service point. is_current marks the live install; to_meter_id is the swap-in successor. Resolves a usage-point-keyed reading to the meter installed at read time. meter_installation_id is the durable BIGINT key.'
+COMMENT 'One row per meter installed on a service point, with install and removal dates. A meter swap ends one installation and starts the next.'
 AS
 SELECT
   abs(xxhash64(mi.meter_installation_id))                                        AS meter_installation_id,

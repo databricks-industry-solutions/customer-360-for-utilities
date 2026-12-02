@@ -22,6 +22,7 @@
 
 dbutils.widgets.text("catalog", "main")
 dbutils.widgets.text("app_schema", "customer_360")
+dbutils.widgets.text("apply_data_asset_tags", "true")
 
 import re
 
@@ -44,14 +45,13 @@ print(f"Target table: {fq}")
 spark.sql(
     f"""
     CREATE TABLE IF NOT EXISTS {fq} (
-      session_id  STRING    NOT NULL COMMENT 'Per-load client session key (NOT the Genie conversationId). Isolates one cohort per session.',
-      customer_id BIGINT    NOT NULL COMMENT 'dim_customer.customer_id in this session''s focus cohort.',
-      created_at  TIMESTAMP          COMMENT 'When this cohort row was written; drives TTL sweep.',
-      premise_id  BIGINT             COMMENT 'When set, this cohort row is scoped to ONE premise (spatial hex/box selection). NULL = the whole customer, all premises (query/attribute/account cohorts).'
+      session_id  STRING    NOT NULL,
+      customer_id BIGINT    NOT NULL,
+      created_at  TIMESTAMP,
+      premise_id  BIGINT
     )
     USING DELTA
     CLUSTER BY (session_id)
-    COMMENT 'Per-session focus cohort (focus set) backing the executive map. One row per (session, customer) or, for spatial selections, (session, customer, premise). Ephemeral; swept by the app_focus_set_ttl job.'
     """
 )
 print(f"Ensured {fq}")
@@ -67,7 +67,7 @@ if "premise_id" not in existing_cols:
     spark.sql(
         f"""
         ALTER TABLE {fq} ADD COLUMN
-        premise_id BIGINT COMMENT 'When set, this cohort row is scoped to ONE premise (spatial hex/box selection). NULL = the whole customer, all premises (query/attribute/account cohorts).'
+        premise_id BIGINT
         """
     )
     print("Added premise_id column.")
@@ -81,7 +81,7 @@ if "grain" not in existing_cols:
     spark.sql(
         f"""
         ALTER TABLE {fq} ADD COLUMN
-        grain STRING COMMENT 'Grain that defined this cohort row: customer | account | premise. NULL for legacy rows written before the grain contract.'
+        grain STRING
         """
     )
     print("Added grain column.")
@@ -92,7 +92,7 @@ if "subject_key" not in existing_cols:
     spark.sql(
         f"""
         ALTER TABLE {fq} ADD COLUMN
-        subject_key STRING COMMENT 'Opaque subject key "<grain>:<naturalKey>" identifying the entity that defined this cohort. NULL for legacy rows.'
+        subject_key STRING
         """
     )
     print("Added subject_key column.")
@@ -101,11 +101,51 @@ else:
 
 # COMMAND ----------
 
+# Comments are applied on every run: CREATE TABLE IF NOT EXISTS and the
+# guarded ADD COLUMNs leave an existing table's comments as they were. The
+# Genie space joins this table (its FOCUS COHORT instructions), so keep the
+# session_id and premise_id meanings.
+TABLE_COMMENT = (
+    "One row per customer, or customer and premise, in a map session's focus "
+    "group. Short-lived: the app_focus_set_ttl job sweeps old rows."
+)
+COLUMN_COMMENTS = {
+    "session_id": "The browser session the focus group belongs to, one group per session. Not the Genie conversation id.",
+    "customer_id": "A customer in the focus group.",
+    "created_at": "When the row was written; the TTL sweep deletes rows older than its retention.",
+    "premise_id": "Set for a spatial selection (hex, box, lasso): the row covers only this premise. NULL = all of the customer's premises.",
+    "grain": "Grain that defined the focus group: customer | account | premise. NULL for rows written before grains were recorded.",
+    "subject_key": "'<grain>:<number>' of the entity that defined the focus group, e.g. a customer or premise number. NULL for older rows.",
+}
+# Only the ones that differ: each is a metadata commit, and the app writes to
+# this table all the time (a concurrent commit can fail its write).
+try:
+    _current_table = spark.sql(f"DESCRIBE TABLE EXTENDED {fq}").filter("col_name = 'Comment'").collect()
+    _current_cols = {f.name: (f.metadata or {}).get("comment") for f in spark.table(fq).schema.fields}
+    _changed = 0
+    if not _current_table or _current_table[0]["data_type"] != TABLE_COMMENT:
+        spark.sql(f"COMMENT ON TABLE {fq} IS '{TABLE_COMMENT.replace(chr(39), chr(39) * 2)}'")
+        _changed += 1
+    for col, text in COLUMN_COMMENTS.items():
+        if col in _current_cols and _current_cols[col] != text:
+            spark.sql(f"COMMENT ON COLUMN {fq}.`{col}` IS '{text.replace(chr(39), chr(39) * 2)}'")
+            _changed += 1
+    print(f"Comments: {_changed} updated.")
+except Exception as e:  # never fail setup over a comment (e.g. a concurrent app write)
+    print(f"WARNING: comments not updated: {e}")
+
+# COMMAND ----------
+
 # Resource tags (hard rule #13). Schemas use properties (DAB), tables use TAGS.
-for key, value in (
-    ("managed_by", "databricks-demos"),
-    ("area", "demos"),
-    ("dir_name", "customer_360"),
-):
-    spark.sql(f"ALTER TABLE {fq} SET TAGS ('{key}' = '{value}')")
-print("Tags applied.")
+# Skipped when apply_data_asset_tags=false (a governed tag policy would reject
+# these values) — same switch as the curated/ML table_comments notebooks.
+if dbutils.widgets.get("apply_data_asset_tags").strip().lower() == "true":
+    for key, value in (
+        ("managed_by", "databricks-demos"),
+        ("area", "demos"),
+        ("dir_name", "customer_360"),
+    ):
+        spark.sql(f"ALTER TABLE {fq} SET TAGS ('{key}' = '{value}')")
+    print("Tags applied.")
+else:
+    print("apply_data_asset_tags=false — skipping UC tags.")

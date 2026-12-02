@@ -12,12 +12,17 @@
 -- previous_balance carry-forward in raw_customer_billing.sql so the two
 -- tables agree row-for-row.
 
+-- Notes:
+-- Autopay customers pay on time ~99% of the time regardless of archetype;
+-- cost_stressed non-autopay customers skip or partial-pay ~45% of bills,
+-- accruing the arrears that raw_customer_billing's previous_balance picks up.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_payment_history (
   CONSTRAINT non_null_payment_id EXPECT (payment_id IS NOT NULL),
   CONSTRAINT non_null_bill_id    EXPECT (bill_id IS NOT NULL),
   CONSTRAINT valid_status        EXPECT (payment_status IN ('paid_on_time','paid_late','paid_partial','unpaid'))
 )
-COMMENT 'Payment History — CIM PaymentTransaction. One row per bill, with payment_status reflecting archetype-driven behavior. Autopay customers pay on time ~99% of the time regardless of archetype; cost_stressed non-autopay customers skip or partial-pay ~45% of bills, accruing arrears that the customer_billing previous_balance picks up. PK: payment_id. FK: bill_id -> customer_billing.bill_id.'
+COMMENT 'One row per bill, recording how and when it was paid (or not). Unpaid and partly paid bills become the next bill''s previous balance.'
 AS
 
 WITH base AS (

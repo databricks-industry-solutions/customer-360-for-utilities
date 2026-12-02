@@ -15,7 +15,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_premise_service_attrs (
     service_class IN ('Residential', 'Commercial')
   )
 )
-COMMENT 'Premise Service Attributes — CIM ServiceLocation attributes for each premise. One row per premise with formatted service address, service class, in-service date, and service status. service_location_id is the load-bearing surrogate key raw_service_point derives its own id from (do not rename it). PK: service_location_id. FK: premise_id -> premises. CIM: ServiceLocation.'
+COMMENT 'One row per premise''s service location: formatted service address, service class, in-service date and status.'
 AS
 
 WITH base AS (
@@ -55,7 +55,7 @@ SELECT
   )                                                                AS service_address_line_1,
 
   city                                                             AS service_city,
-  'MI'                                                             AS service_state,
+  '${target_state}'                                                AS service_state,
   zip_code                                                         AS service_zip,
   county,
   county_fips,
@@ -67,10 +67,12 @@ SELECT
 
   -- In-service date: when this premise was first energized. Cluster between
   -- year_built (electric service started with the building) and ~5 yrs after
-  -- (for older retrofits).
+  -- (for older retrofits). The footprints are real and some were built after
+  -- the demo's as_of_date; those are energized in the 5 years before it, so
+  -- no premise comes into service after as_of_date.
   CAST(
     DATE_ADD(
-      MAKE_DATE(year_built, 1, 1),
+      LEAST(MAKE_DATE(year_built, 1, 1), ADD_MONTHS(DATE'${as_of_date}', -60)),
       CAST(r_in_service * 365 * 5 AS INT)
     ) AS DATE)                                                     AS in_service_date,
 

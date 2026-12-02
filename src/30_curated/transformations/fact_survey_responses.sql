@@ -5,6 +5,9 @@
 --
 -- The source vendor is captured in source_system so demo views can
 -- filter to one vendor when needed.
+--
+-- comment_sentiment is a cheap bucket of score_0_10; comment_theme is classified
+-- against the complaint category taxonomy (Qualtrics NPS rows with comment_text only).
 
 CREATE OR REFRESH MATERIALIZED VIEW fact_survey_responses (
   survey_response_id        STRING NOT NULL,
@@ -34,7 +37,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_survey_responses (
   CONSTRAINT fk_fsr_date FOREIGN KEY (response_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY,
   CONSTRAINT fk_fsr_agent FOREIGN KEY (agent_id) REFERENCES dim_agent (agent_id) NOT ENFORCED RELY
 )
-COMMENT 'Unified survey responses fact. Qualtrics (NPS + CSAT) + SQM call evaluations. customer_id is a durable BIGINT key. sqm_greeting_score/sqm_empathy_score/sqm_knowledge_score are the SQM sub-dimensions (SQM rows only), used for CSAT driver analysis. comment_sentiment/comment_theme (Qualtrics NPS rows only, NULL where comment_text is NULL) power Voice-of-Customer views: sentiment is a cheap score_0_10 bucket, theme is classified against the same category taxonomy complaints use.'
+COMMENT 'One row per survey response: Qualtrics NPS and CSAT surveys, and call-quality (SQM) evaluations.'
 AS
 
 -- Qualtrics rows.
@@ -67,6 +70,10 @@ SELECT
   -- pass (raw_customer_complaint_text.sql, ~$0.50/refresh for 15-20K rows).
   CASE
     WHEN qr.comment_text IS NULL THEN CAST(NULL AS STRING)
+    -- llm_text = off (dev targets): a deterministic theme, no LLM call.
+    WHEN '${llm_text}' = 'off' THEN element_at(
+      ARRAY('billing', 'outage', 'service_quality', 'customer_service', 'billing_process', 'program'),
+      CAST(pmod(xxhash64(qr.response_id), 6) AS INT) + 1)
     ELSE ai_classify(
       qr.comment_text,
       ARRAY('billing', 'outage', 'service_quality', 'customer_service', 'billing_process', 'program')

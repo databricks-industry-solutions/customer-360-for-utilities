@@ -30,7 +30,7 @@ one schema:
 src/
   10_ingest/     External open data → UC volumes → raw_* tables:
                  fema_buildings, tiger_counties, weather, load_shapes.
-  20_synthetic/  transformations/ = 13 generator modules → raw_* tables (globbed
+  20_synthetic/  transformations/ = 14 generator modules → raw_* tables (globbed
                  by the pipeline); change_feeds.py (a Job notebook) at the root.
   30_curated/    transformations/ = the dimensional (star) model → dim_* /
                  fact_* / bridge_* (globbed); table_comments.py +
@@ -112,8 +112,8 @@ governance scaffolding: Genie prefers them for aggregate/KPI questions (`app/set
 and the CSAT, marketing-program, and DSM-enrollment app queries
 (`app/config/queries/csat_*.sql`, `mkt_program_kpis.sql`,
 `mkt_enrollment_monthly.sql`) read `metric_csat`/`metric_nps`/`metric_fcr`/
-`metric_customer_base`/`metric_dsm_uptake` directly (the map/drawer/search/cohort
-surfaces deliberately stay on the star schema). The demo's "now" is a deploy-time var,
+`metric_customer_base`/`metric_dsm_uptake` directly (the map and cohort surfaces
+read the star schema; drawers and search read the Lakebase serving tables). The demo's "now" is a deploy-time var,
 `as_of_date` (defaults to `2018-12-31`); all as-of / effective-dating anchors to
 that date.
 
@@ -141,7 +141,7 @@ that read it).
 | `tiger_counties` | county boundaries / geography | **Core** — required for geography + county scoping. |
 | `weather` (EULP AMY2018) | AMI heat-pump adder + PV generation shape | **Required** — keyless OEDI S3 download; skip → HP/PV DER features degrade. |
 | `load_shapes` (ResStock/ComStock) | AMI load profiles | **Optional** — without it AMI falls back to simpler synthetic load; realism drops. |
-| 13 synthetic generators | all curated facts/dims | **Replaceable** — the BYO-data seam (§6). |
+| 14 synthetic generators | all curated facts/dims | **Replaceable** — the BYO-data seam (§6). |
 
 One structural caveat: `dim_customer` bakes disclosed behavioural signals
 from several optional upstreams (billing, outages, complaints, digital, DSM, legacy

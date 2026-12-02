@@ -17,7 +17,7 @@
 -- history.
 
 CREATE OR REFRESH STREAMING TABLE dim_customer_scd2
-COMMENT 'AUTO CDC SCD Type 2 target for customer profile history (internal mechanism; see dim_customer_history for the presentation view with BIGINT keys).';
+COMMENT 'One row per customer profile version. Internal build step; read dim_customer_history.';
 
 CREATE FLOW dim_customer_scd2_flow AS AUTO CDC INTO dim_customer_scd2
 FROM STREAM(${customer_master_schema}.raw_customer_changes)
@@ -48,7 +48,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_customer_history (
   _ingested_at        TIMESTAMP,
   CONSTRAINT fk_dch_customer FOREIGN KEY (customer_id) REFERENCES dim_customer (customer_id) NOT ENFORCED RELY
 )
-COMMENT 'Customer SCD Type 2 history (built via AUTO CDC ... STORED AS SCD TYPE 2). One row per customer profile version with [effective_from, effective_to) validity (effective_to NULL = current). The tracked attribute is critical_care_flag (FALSE before a customer registers, TRUE after). customer_sk is the per-version surrogate; customer_id is the durable BIGINT key; customer_number is the natural key.'
+COMMENT 'One row per customer per profile version, with the dates it was in effect (effective_to is NULL for the current one). Tracks critical-care registration.'
 AS
 SELECT
   abs(xxhash64(CONCAT(customer_id, '|', CAST(__START_AT AS STRING)))) AS customer_sk,

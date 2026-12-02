@@ -1,0 +1,41 @@
+# Self-hosted basemap (docs/basemap-design.md): Protomaps PMTiles cut to the
+# territory, kept in a UC volume, served to the browser by the app.
+# Run basemap_refresh once after the first deploy; it then refreshes monthly.
+
+resources:
+  volumes:
+    basemap:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.demo_schema.name}
+      name: basemap
+      volume_type: MANAGED
+      comment: "Basemap tiles (Protomaps PMTiles) the app serves for the map."
+
+  jobs:
+    basemap_refresh:
+      name: ${bundle.name}_basemap_refresh
+      description: "Cuts the territory's basemap (and a US overview) from the latest Protomaps planet build into the basemap volume. Skips when already current; set force=true to rebuild."
+      usage_policy_id: ${var.serverless_usage_policy_id}
+      tags: ${var.data_asset_tags}
+      schedule:
+        quartz_cron_expression: "0 0 5 1 * ?"
+        timezone_id: America/Detroit
+      environments:
+        - environment_key: default
+          spec:
+            client: ${var.serverless_version}
+      tasks:
+        - task_key: extract
+          environment_key: default
+          notebook_task:
+            notebook_path: ../src/10_ingest/basemap/01_extract.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              volume: ${resources.volumes.basemap.name}
+              bbox: ${var.basemap_bbox}
+              target_geoids: ${var.target_geoids}
+              seed_lat: ${var.seed_lat}
+              seed_lon: ${var.seed_lon}
+              region_maxzoom: "15"
+              force: "false"

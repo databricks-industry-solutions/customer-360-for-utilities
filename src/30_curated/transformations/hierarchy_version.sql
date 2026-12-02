@@ -27,6 +27,8 @@
 --   premise_id            BIGINT FK into dim_premise.
 --   service_point_id      BIGINT FK into dim_service_point.
 --   meter_id              BIGINT FK into dim_meter (nullable).
+--
+-- Point-in-time path: valid_from <= :date AND (valid_to IS NULL OR :date < valid_to).
 
 CREATE OR REFRESH MATERIALIZED VIEW hierarchy_version (
   hierarchy_version_id BIGINT NOT NULL PRIMARY KEY RELY,
@@ -46,7 +48,7 @@ CREATE OR REFRESH MATERIALIZED VIEW hierarchy_version (
   CONSTRAINT fk_hv_premise        FOREIGN KEY (premise_id)       REFERENCES dim_premise       (premise_id)       NOT ENFORCED RELY,
   CONSTRAINT fk_hv_service_point  FOREIGN KEY (service_point_id) REFERENCES dim_service_point (service_point_id) NOT ENFORCED RELY
 )
-COMMENT 'Flattened hierarchy version — one row per operational service path per validity interval. Each row answers "which customer held this account, at which premise, served by which service point and meter, during [valid_from, valid_to)". valid_to NULL = currently active. root_customer_id is the portfolio parent when the customer belongs to a hierarchy, otherwise equals customer_id. Resolve a point-in-time path with: valid_from <= :date AND (valid_to IS NULL OR :date < valid_to). PK: hierarchy_version_id. FK: root_customer_id/customer_id -> dim_customer, account_id -> dim_account, premise_id -> dim_premise, service_point_id -> dim_service_point.'
+COMMENT 'One row per service path (customer, account, premise, service point, meter) per period it was in effect. valid_to is NULL for the current one.'
 AS
 
 WITH

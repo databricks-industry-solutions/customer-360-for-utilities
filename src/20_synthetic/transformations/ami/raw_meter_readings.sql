@@ -41,8 +41,8 @@
 -- non-degenerate.
 --
 -- ── Performance note — the optimizer hints below are load-bearing ────────────
--- This MV is a deliberate large fan-out: ~50K service points × ~17,520 hours
--- explodes into a multi-billion-row intermediate. Three hints keep that
+-- This MV is a deliberate large fan-out: one row per service point per hour
+-- explodes into a very large intermediate. Three hints keep that
 -- tractable and must not be removed:
 --   • REPARTITION(512) on `customer_full` — that CTE is ~1 row per service
 --     point, so Spark collapses it to a handful of partitions. It is the
@@ -51,8 +51,14 @@
 --   • BROADCAST on the `base` and `with_der` joins — the broadcast sides are
 --     tiny (building-types × 8,760 hrs; ~730 calendar rows; counties × 8,760;
 --     8,760 PV-shape rows). A shuffle join lands the fan-out on one skewed
---     task (~90 GB spill observed); broadcasting keeps it partition-parallel.
+--     task (it spills heavily at scale); broadcasting keeps it partition-parallel.
 -- Each hint carries its own rationale at the call site.
+
+-- Notes:
+-- kwh_delivered is net of all DER (what billing sees); kwh_received is PV
+-- export; the component channels (kwh_base, kwh_ev, kwh_pv, kwh_hp,
+-- kwh_tstat_savings) are ground-truth attribution for ML training and the
+-- curated views.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_meter_readings (
   CONSTRAINT non_null_service_point_id EXPECT (service_point_id IS NOT NULL),
@@ -61,7 +67,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_meter_readings (
   CONSTRAINT non_negative_received   EXPECT (kwh_received >= 0),
   CONSTRAINT non_negative_base       EXPECT (kwh_base >= 0)
 )
-COMMENT 'Hourly synthetic AMI meter readings — one row per (service point, hour) for 2017+2018. Includes base load (ResStock-derived) plus EV / PV / Heat Pump / Smart Thermostat DR adders. kwh_delivered is net of all DER (what billing sees); kwh_received is PV export; component channels (kwh_base, kwh_ev, kwh_pv, kwh_hp, kwh_tstat_savings) provide ground-truth attribution for ML training and curated views. PK: (service_point_id, timestamp_utc). FK: service_point_id -> raw_service_point.'
+COMMENT 'One row per service point and hour. Simulated smart-meter readings: base load plus EV, rooftop PV, heat pump and smart-thermostat effects, with each part broken out.'
 AS
 
 WITH
@@ -205,7 +211,7 @@ weather_calendar_map AS (
 -- BROADCAST hints: the join key (sector, building_type) has ~13 distinct
 -- values and the premise mix is dominated by Single-Family Detached, so a
 -- shuffle join here lands most of the multi-billion-row fan-out on a single
--- task (observed: ~90 GB spill, hours, at 100k premises). Both broadcast
+-- task and spills heavily at scale. Both broadcast
 -- sides are small (htp ≈ building_types × 8,760 hours; wcm ≈ 730 rows), so
 -- broadcasting keeps the explosion streaming and partition-parallel with no
 -- shuffle or sort of the exploded rows.

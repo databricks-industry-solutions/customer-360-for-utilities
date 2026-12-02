@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, lazy, Suspense } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback, lazy, Suspense } from "react";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@databricks/appkit-ui/react";
 import { useC360Query } from "./queryUtils";
@@ -7,17 +7,30 @@ import { rows } from "./queryUtils";
 import { ExplorerMap, type MapFocusRequest } from "./ExplorerMap";
 import { PremiseDetail, PivotChips, LinkageStrip, shortId, type InspectorSubject, type PremiseRosterEntry } from "./PremiseInspector";
 import { OwnerDetail } from "./OwnerInspector";
+import { isPinned, loadAppState, setPinned, subjectOf, useAppState, useRecordRecent, useSyncedPreference, type SavedEntity, type SavedFocusGroup } from "./appState";
 import { UTILITY_NAME, PRODUCT_NAME } from "./config";
+import { bool, fmtDate, fmtKwh, fmtUSD, num } from "./format";
 import { localityText } from "./filters";
 import { NavRail } from "./nav/NavRail";
 import { useNavState } from "./nav/useNavState";
-import { DEFAULT_VIEW } from "./nav/navConfig";
+import { DEFAULT_VIEW, NAV_ITEMS } from "./nav/navConfig";
+import { QueryPending } from "./QueryPending";
+import { EntityUnavailable } from "./ServingNotices";
+import { PREMISE_SOURCE, useCustomerAccounts, useCustomerEntity } from "./hooks/usePremiseEntity";
+import { SEARCH_MIN, useSearch } from "./hooks/useSearch";
+import { FeedbackButton } from "./feedback/FeedbackDialog";
+import { useFeedbackContext } from "./feedback/registry";
+import { demoFromUrl, registerAppDemo, type DemoRequest } from "./demo/registry";
 // Non-Explorer views are lazy-loaded so their chart/graph code doesn't land
 // on the Explorer's critical path. Each chunk is fetched on first nav click.
 const DataModelView = lazy(() => import("./views/DataModelView").then((m) => ({ default: m.DataModelView })));
 const DocumentationView = lazy(() => import("./views/DocumentationView").then((m) => ({ default: m.DocumentationView })));
 const MetricsCatalogView = lazy(() => import("./views/MetricsCatalogView").then((m) => ({ default: m.MetricsCatalogView })));
+const MyFocusGroupsView = lazy(() => import("./views/MyFocusGroupsView").then((m) => ({ default: m.MyFocusGroupsView })));
+const SettingsView = lazy(() => import("./views/SettingsView").then((m) => ({ default: m.SettingsView })));
 const CsatView = lazy(() => import("./views/CsatView").then((m) => ({ default: m.CsatView })));
+// The demo tour (?demo=main or the top bar's Tour button), loaded only when run.
+const DemoTour = lazy(() => import("./demo/DemoTour"));
 import {
   Bar,
   LineChart,
@@ -64,7 +77,7 @@ interface HeaderRow {
   customer_number: string;
   customer_class: string;
   // Identity for the profile title: org name for commercial parties, NULL for
-  // residential (fall back to the in-focus address). See customer_header.sql.
+  // residential (fall back to the in-focus address).
   customer_name: string | null;
   customer_type: string;
   language_preference: string;
@@ -102,7 +115,7 @@ interface HeaderRow {
   // Unregistered-EV detection (ml_ev_detector). ev_on_record is the
   // ground-truth has_ev — likely_flag true + on_record false is the
   // "consumption pattern matches, nothing on file" disagreement. PV lives
-  // on the Premise inspector (premise_header.sql).
+  // on the Premise inspector.
   ev_probability_pct: number | null;
   ev_likely_flag: boolean | null;
   ev_on_record: boolean | null;
@@ -116,7 +129,7 @@ interface HeaderRow {
   year_built: number;
   heating_fuel: string;
   envelope_quality: string;
-  // Linkage context (customer_header.sql): what sits below/around this grain.
+  // Linkage context: what sits below/around this grain.
   current_premises: number | null;
   current_accounts: number | null;
   parent_org_name: string | null;
@@ -141,6 +154,8 @@ interface BillRow {
 interface ComplaintRow {
   complaint_id: string;
   complaint_date: string;
+  in_window: boolean | string; // in the 90-day complaint window
+  n_in_window: number | string; // all in-window complaints (same on every row, pre-LIMIT)
   channel: string;
   category: string;
   sub_category: string;
@@ -223,13 +238,13 @@ interface LoadProfileRow {
 // switch / meter swap (from fact_service_event). Events not belonging to the
 // current account (is_current_account = false) are a prior customer's.
 interface TimelineRow {
-  service_event_id: number;
+  service_event_id: string;
   event_type: string;
   event_date: string;
   detail: string | null;
-  account_id: number | null;
-  meter_id: number | null;
-  service_agreement_id: number | null;
+  account_id: string | null;
+  meter_id: string | null;
+  service_agreement_id: string | null;
   // The site each event happened at — this timeline spans every premise the
   // customer has held, so a multi-site customer's rows carry different addresses.
   service_address: string | null;
@@ -246,7 +261,7 @@ interface AccountPremiseRow {
   parent_account_number: string | null;
   account_status: string;
   rate_display_name: string | null;
-  account_premise_link_id: number | null;
+  account_premise_link_id: string | null;
   service_address: string | null;
   service_city: string | null;
   service_state: string | null;
@@ -258,7 +273,7 @@ interface AccountPremiseRow {
 }
 
 interface MeterHistoryRow {
-  premise_id: number;
+  premise_id: string;
   service_address: string | null;
   meter_number: string;
   installation_date: string;
@@ -287,7 +302,7 @@ interface ProfileChangeRow {
 }
 
 interface CustomerLocationRow {
-  premise_id: number;
+  premise_id: string;
   service_address: string | null;
   latitude: number;
   longitude: number;
@@ -298,40 +313,10 @@ interface CustomerLocationRow {
 // Helpers
 // ────────────────────────────────────────────────────────────────────
 
-// Databricks SQL returns DECIMAL/numeric fields as strings over JSON.
-// num() coerces safely so .toFixed / .toLocaleString never throw and
-// blank the page.
-function num(n: number | string | null | undefined): number | null {
-  if (n == null || n === "") return null;
-  const v = typeof n === "string" ? Number(n) : n;
-  return Number.isFinite(v) ? v : null;
-}
-// Same story as num() above but for BOOLEAN columns: Databricks SQL returns
-// them as the literal strings "true"/"false" over JSON, and "false" is a
-// truthy non-empty string in JS — a bare `if (c.some_flag)` is always true.
-// Every BOOLEAN-typed query column MUST be run through bool() before a
-// truthy check.
-function bool(b: boolean | string | null | undefined): boolean {
-  return b === true || b === "true";
-}
-function fmtUSD(n: number | string | null | undefined) {
-  const v = num(n);
-  if (v == null) return "—";
-  return `$${v.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-}
-function fmtKwh(n: number | string | null | undefined) {
-  const v = num(n);
-  if (v == null) return "—";
-  return `${Math.round(v).toLocaleString()} kWh`;
-}
 function fmtPct(n: number | string | null | undefined) {
   const v = num(n);
   if (v == null) return "—";
   return `${(v * 100).toFixed(0)}%`;
-}
-function fmtDate(s: string | null | undefined) {
-  if (!s) return "—";
-  return new Date(s).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 function statusBadgeClass(status: string): string {
   if (status === "unpaid") return "alert";
@@ -354,12 +339,12 @@ function severityBadgeClass(s: string): string {
 
 type Theme = "dark" | "light";
 
-// Lakeshore Power & Light mark — a lightning bolt (power) over a lake wave
+// Brand mark — a lightning bolt (power) over a lake wave
 // (lakeshore) in a gradient badge. Inline SVG so it themes with the app and
 // ships with no asset.
 function BrandLogo() {
   return (
-    <svg className="brand-mark" width="30" height="30" viewBox="0 0 30 30" role="img" aria-label="Lakeshore Power & Light">
+    <svg className="brand-mark" width="30" height="30" viewBox="0 0 30 30" role="img" aria-label={UTILITY_NAME}>
       <defs>
         <linearGradient id="ls-badge" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stopColor="#22d3ee" />
@@ -373,6 +358,34 @@ function BrandLogo() {
   );
 }
 
+// Deep link: `?premise=<premise_number>`, `?account=<account_number>` or
+// `?owner=<owner_number>` opens that profile drawer on load. Used by the
+// Playwright smoke and latency suites (some fixtures, e.g. a vacant premise,
+// can't be reached from search), and shareable by hand. Read once at load and
+// then removed from the URL. Keys only ever reach
+// the server as typed query parameters, never as SQL text.
+function subjectFromUrl(): InspectorSubject | null {
+  if (typeof window === "undefined") return null; // imported outside a browser (tests)
+  const q = new URLSearchParams(window.location.search);
+  const premise = q.get("premise"), account = q.get("account"), owner = q.get("owner");
+  const subject: InspectorSubject | null = premise ? { kind: "premise", premiseNumber: premise }
+    : account ? { kind: "customer", accountNumber: account }
+    : owner ? { kind: "owner", ownerNumber: owner }
+    : null;
+  // One-shot: drop the params once read, so a later reload or copied URL
+  // doesn't reopen this subject after the user has moved on.
+  if (subject) {
+    ["premise", "account", "owner"].forEach((k) => q.delete(k));
+    const rest = q.toString();
+    window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+  }
+  return subject;
+}
+// Evaluated once at module load, not in a useState initializer: StrictMode runs
+// initializers twice, and the second run would see the params already removed.
+const INITIAL_SUBJECT = subjectFromUrl();
+const INITIAL_DEMO = demoFromUrl();
+
 export default function App() {
   const [theme, setTheme] = useState<Theme>(
     () => (localStorage.getItem("c360-theme") as Theme) || "dark"
@@ -383,10 +396,52 @@ export default function App() {
   // (premise vs customer) — a dot click opens the Premise inspector
   // by default, and the pivot chip switches subjects without closing the
   // drawer.
-  const [fullSubject, setFullSubject] = useState<InspectorSubject | null>(null);
+  const [fullSubject, setFullSubject] = useState<InspectorSubject | null>(INITIAL_SUBJECT);
   // A fly-to + select request handed to the map from the top-bar search.
   const [focus, setFocus] = useState<MapFocusRequest | null>(null);
   const nav = useNavState();
+  // A saved group to open on the map, from the My Focus Groups page.
+  const [loadGroup, setLoadGroup] = useState<{ group: SavedFocusGroup; ts: number } | null>(null);
+  // A question to ask in Ask the Map, from a Documentation example.
+  const [askRequest, setAskRequest] = useState<{ question: string; ts: number } | null>(null);
+  const [demo, setDemo] = useState<DemoRequest | null>(INITIAL_DEMO);
+  // A new request each time, so starting while a tour is open starts over.
+  const startTour = (mode: "auto" | "step", speed: number) =>
+    setDemo({ tour: "main", mode, record: false, speed: speed === 1 ? undefined : speed, startedAt: Date.now() });
+  const closeDemo = () => {
+    setDemo(null);
+    const q = new URLSearchParams(window.location.search);
+    if (!q.has("demo")) return;
+    for (const k of ["demo", "mode", "record", "speed"]) q.delete(k);
+    const rest = q.toString();
+    window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+  };
+  // The tour drives the app through the same requests the UI makes.
+  const demoState = useRef({ view: nav.activeView, drawer: fullSubject !== null });
+  demoState.current = { view: nav.activeView, drawer: fullSubject !== null };
+  const setActiveView = nav.setActiveView;
+  // "Show all locations": close the drawer and fit the map to these sites
+  // (with an account, its rail card opens too). The drawer and the tour both
+  // use it.
+  const showLocations = useCallback((points: { lat: number; lon: number }[], account?: string) => {
+    if (points.length === 0) return;
+    setFullSubject(null);
+    setActiveView(DEFAULT_VIEW);
+    setFocus({ account, lat: points[0].lat, lon: points[0].lon, points, ts: Date.now() });
+  }, [setActiveView]);
+  useEffect(() => registerAppDemo({
+    navigate: (view) => setActiveView(view),
+    activeView: () => demoState.current.view,
+    openSubject: (s) => setFullSubject(s),
+    closeDrawer: () => setFullSubject(null),
+    drawerOpen: () => demoState.current.drawer,
+    focusPremise: (premiseNumber, at) => {
+      setFullSubject(null);
+      setActiveView(DEFAULT_VIEW);
+      setFocus({ premiseNumber, lat: at.lat, lon: at.lon, ts: Date.now() });
+    },
+    showLocations,
+  }), [setActiveView, showLocations]);
 
   // Drawer pivot: switch the profile subject AND keep the map behind in sync.
   // Switching to a specific location (e.g. the multi-site picker's "other"
@@ -408,6 +463,13 @@ export default function App() {
 
   useEffect(() => { document.title = PRODUCT_NAME; }, []);
 
+  // Saved state (/api/me): the server's theme / nav setting follows the user
+  // across browsers; localStorage above is only the first-paint cache.
+  useEffect(() => { void loadAppState(); }, []);
+  useSyncedPreference("theme", theme, setTheme);
+  useSyncedPreference("navCollapsed", nav.collapsed, nav.setCollapsed);
+  useFeedbackContext("app", { view: nav.activeView, drawer: fullSubject, theme });
+
   return (
     <div className={`app no-picker${nav.collapsed ? " nav-collapsed" : ""}`}>
       <header className="topbar">
@@ -428,6 +490,7 @@ export default function App() {
         <div className="topbar-product">{PRODUCT_NAME}</div>
         <div className="topbar-controls">
           <TopbarSearch
+            onOpenSaved={(s) => setFullSubject(s)}
             onPick={(row) => {
               setFullSubject(null);
               nav.setActiveView(DEFAULT_VIEW);
@@ -443,6 +506,10 @@ export default function App() {
               }
             }}
           />
+          <button type="button" className="theme-toggle" onClick={() => startTour("auto", 1)} title="A guided tour of the app (about 3½ minutes)">
+            ▶ Tour
+          </button>
+          <FeedbackButton />
           <button className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
             {theme === "dark" ? "☀ Light" : "☾ Dark"}
           </button>
@@ -461,18 +528,30 @@ export default function App() {
             visibility:hidden + position:absolute (not display:none) so the
             map container never collapses to 0x0 — see .explorer-root.is-hidden. */}
         <div className={`explorer-root${nav.activeView === DEFAULT_VIEW ? "" : " is-hidden"}`}>
-          <ExplorerMap onJumpToSubject={setFullSubject} focus={focus} visible={nav.activeView === DEFAULT_VIEW} />
+          <ExplorerMap onJumpToSubject={setFullSubject} focus={focus} visible={nav.activeView === DEFAULT_VIEW} loadGroup={loadGroup} askRequest={askRequest} />
         </div>
         <Suspense fallback={<div className="loading" style={{ padding: 32 }}>Loading…</div>}>
           {nav.activeView === "data-model" && <DataModelView />}
           {nav.activeView === "documentation" && (
             <DocumentationView
-              onOpenDataModel={() => nav.setActiveView("data-model")}
-              onOpenMetricsCatalog={() => nav.setActiveView("metrics-catalog")}
+              onOpenView={(id) => { if (NAV_ITEMS.some((n) => n.id === id)) nav.setActiveView(id); }}
+              onAsk={(question) => { setAskRequest({ question, ts: Date.now() }); nav.setActiveView(DEFAULT_VIEW); }}
             />
           )}
           {nav.activeView === "metrics-catalog" && <MetricsCatalogView />}
           {nav.activeView === "csat" && <CsatView onJumpToSubject={setFullSubject} />}
+          {nav.activeView === "settings" && (
+            <SettingsView
+              theme={theme}
+              onTheme={setTheme}
+              navCollapsed={nav.collapsed}
+              onNavCollapsed={nav.setCollapsed}
+              onStartTour={startTour}
+            />
+          )}
+          {nav.activeView === "my-focus-groups" && (
+            <MyFocusGroupsView onOpen={(group) => { setLoadGroup({ group, ts: Date.now() }); nav.setActiveView(DEFAULT_VIEW); }} />
+          )}
         </Suspense>
       </main>
 
@@ -486,6 +565,7 @@ export default function App() {
                   : fullSubject.kind === "owner" ? "Owner profile"
                   : "Customer profile"}
               </span>
+              <PinButton subject={fullSubject} />
             </div>
             <div className="cust-drawer-body">
               {fullSubject.kind === "premise" ? (
@@ -494,56 +574,81 @@ export default function App() {
                 <OwnerDetail
                   ownerNumber={fullSubject.ownerNumber}
                   onPivot={pivotFull}
-                  onShowAllLocations={(points) => {
-                    if (points.length === 0) return;
-                    setFullSubject(null);
-                    nav.setActiveView(DEFAULT_VIEW);
-                    setFocus({ lat: points[0].lat, lon: points[0].lon, points, ts: Date.now() });
-                  }}
+                  onShowAllLocations={(points) => showLocations(points)}
                 />
               ) : (
                 <CustomerDetail
                   accountNumber={fullSubject.accountNumber}
                   onPivot={pivotFull}
-                  onShowAllLocations={(points) => {
-                    if (points.length === 0) return;
-                    const account = fullSubject.accountNumber;
-                    setFullSubject(null);
-                    nav.setActiveView(DEFAULT_VIEW);
-                    setFocus({
-                      account,
-                      lat: points[0].lat,
-                      lon: points[0].lon,
-                      points,
-                      ts: Date.now(),
-                    });
-                  }}
+                  onShowAllLocations={(points) => showLocations(points, fullSubject.accountNumber)}
                 />
               )}
             </div>
           </aside>
         </div>
       )}
+      {demo && (
+        <Suspense fallback={null}>
+          <DemoTour key={`${demo.tour}:${demo.mode}:${demo.speed ?? 1}:${demo.startedAt ?? 0}`} request={demo} onClose={closeDemo} />
+        </Suspense>
+      )}
     </div>
   );
 }
 
+// Pin / unpin the open profile (saved per user in app state). Hidden when
+// saved state is unavailable on this deployment.
+function PinButton({ subject }: { subject: InspectorSubject }) {
+  const { available, pins } = useAppState();
+  if (!available) return null;
+  const pinned = isPinned(pins, subject);
+  return (
+    <button
+      type="button"
+      className={`drawer-pin${pinned ? " is-pinned" : ""}`}
+      aria-pressed={pinned}
+      title={pinned ? "Unpin from search" : "Pin to search"}
+      onClick={() => void setPinned(subject, !pinned)}
+    >
+      {pinned ? "★ Pinned" : "☆ Pin"}
+    </button>
+  );
+}
+
+const SAVED_KIND_LABEL: Record<SavedEntity["entity_type"], string> = { premise: "Premise", customer: "Customer", owner: "Owner" };
+const RECENTS_SHOWN = 10;
+
 // Top-bar customer search — autocomplete over the full current base
-// (customer_search). On pick, hands a fly-to + select request up to the map.
-function TopbarSearch({ onPick }: { onPick: (row: PickerRow) => void }) {
+// (GET /api/search, served from Lakebase). On pick, hands a fly-to + select request up to the map.
+// Focused with an empty box, it lists the user's pinned and recently opened
+// profiles (app state); picking one opens that profile.
+function TopbarSearch({ onPick, onOpenSaved }: { onPick: (row: PickerRow) => void; onOpenSaved: (s: InspectorSubject) => void }) {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const trimmed = search.trim();
-  const isSearching = trimmed.length >= 2;
-  const searchParams = useMemo(() => ({ search_term: sql.string(trimmed) }), [trimmed]);
-  const searchQuery = useC360Query<PickerRow>(
-    "customer_search",
-    isSearching ? searchParams : { search_term: sql.string("__none__") },
+  const isSearching = trimmed.length >= SEARCH_MIN;
+  const searchQuery = useSearch<PickerRow>(trimmed);
+  const searchRows = isSearching ? searchQuery.rows : [];
+  const saved = useAppState();
+  const pinnedKeys = new Set(saved.pins.map((e) => `${e.entity_type}:${e.entity_key}`));
+  const recents = saved.recents.filter((e) => !pinnedKeys.has(`${e.entity_type}:${e.entity_key}`)).slice(0, RECENTS_SHOWN);
+  const showSaved = trimmed.length === 0 && saved.available && (saved.pins.length > 0 || recents.length > 0);
+
+  const savedRow = (e: SavedEntity) => (
+    <button
+      key={`${e.entity_type}:${e.entity_key}`}
+      type="button"
+      className="search-result-row"
+      data-saved-kind={e.entity_type}
+      onMouseDown={(ev) => { ev.preventDefault(); onOpenSaved(subjectOf(e)); setOpen(false); }}
+    >
+      <div className="name">{e.label ?? shortId(e.entity_key)}</div>
+      <div className="meta">{SAVED_KIND_LABEL[e.entity_type]}</div>
+    </button>
   );
-  const searchRows = isSearching ? rows(searchQuery.data) : [];
 
   return (
-    <div className="topbar-search">
+    <div className="topbar-search" data-tour="search">
       <input
         type="search"
         className="topbar-search-input"
@@ -553,10 +658,21 @@ function TopbarSearch({ onPick }: { onPick: (row: PickerRow) => void }) {
         onFocus={() => setOpen(true)}
         onBlur={() => setTimeout(() => setOpen(false), 150)}
       />
+      {open && showSaved && (
+        <div className="topbar-search-results" aria-label="Pinned and recent profiles">
+          {saved.pins.length > 0 && <div className="search-section-label">Pinned</div>}
+          {saved.pins.map(savedRow)}
+          {recents.length > 0 && <div className="search-section-label">Recent</div>}
+          {recents.map(savedRow)}
+        </div>
+      )}
       {open && isSearching && (
         <div className="topbar-search-results">
           {searchQuery.loading && <div className="loading">Searching…</div>}
-          {!searchQuery.loading && searchRows.length === 0 && <div className="empty-state">No matches.</div>}
+          {!searchQuery.loading && searchQuery.error && (
+            <div className="error">{searchQuery.failure ? "Search is unavailable right now — try again shortly." : searchQuery.error}</div>
+          )}
+          {!searchQuery.loading && !searchQuery.error && searchRows.length === 0 && <div className="empty-state">No matches.</div>}
           {searchRows.slice(0, 30).map((r) => (
             <button
               key={r.account_number ?? r.customer_number}
@@ -594,6 +710,26 @@ interface CustomerPremiseRow {
   longitude: number | null;
 }
 
+// The customer entity routes' panels (server/entityPlugin.ts CUSTOMER_PANELS,
+// CUSTOMER_ACCOUNT_PANELS).
+type CustomerPanels = {
+  bills: BillRow;
+  complaints: ComplaintRow;
+  outages: OutageRow;
+  recommendations: RecommendationRow;
+  der_opportunities: DerOpportunityRow;
+  timeline: TimelineRow;
+  active_outage: ActiveOutageRow;
+  premises: CustomerPremiseRow;
+};
+type AccountPanels = {
+  accounts_premises: AccountPremiseRow;
+  meters: MeterHistoryRow;
+  rates: RateHistoryRow;
+  changes: ProfileChangeRow;
+  locations: CustomerLocationRow;
+};
+
 // ────────────────────────────────────────────────────────────────────
 // Customer detail (full profile, shown in the over-map drawer)
 // ────────────────────────────────────────────────────────────────────
@@ -605,20 +741,19 @@ function CustomerDetail({
   onShowAllLocations: (points: { lat: number; lon: number }[]) => void;
   onPivot: (subject: InspectorSubject) => void;
 }) {
-  const params = useMemo(() => ({ account_number: sql.string(accountNumber) }), [accountNumber]);
-
-  const header = useC360Query<HeaderRow>("customer_header", params);
-  const bills = useC360Query<BillRow>("customer_bills", params);
-  const complaints = useC360Query<ComplaintRow>("customer_complaints", params);
-  const outages = useC360Query<OutageRow>("customer_outages", params);
-  const recos = useC360Query<RecommendationRow>("customer_recommendations", params);
-  const derOpps = useC360Query<DerOpportunityRow>("customer_der_opportunities", params);
-  const timeline = useC360Query<TimelineRow>("customer_timeline", params);
-  const activeOutage = useC360Query<ActiveOutageRow>("customer_active_outage", params);
+  const entity = useCustomerEntity<HeaderRow, CustomerPanels>(accountNumber);
+  const header = entity.header;
+  const bills = entity.panel("bills");
+  const complaints = entity.panel("complaints");
+  const outages = entity.panel("outages");
+  const recos = entity.panel("recommendations");
+  const derOpps = entity.panel("der_opportunities");
+  const timeline = entity.panel("timeline");
+  const activeOutage = entity.panel("active_outage");
   // Current-premise roster for the Premise pivot chip's location switcher —
   // matches the compact rail card (CustomerDrillPanel), so the multi-site
   // dropdown that appears there also appears in the full profile.
-  const premisesQ = useC360Query<CustomerPremiseRow>("customer_premises", params);
+  const premisesQ = entity.panel("premises");
   const premiseRoster: PremiseRosterEntry[] = useMemo(
     () => rows(premisesQ.data).map((r) => ({
       premiseNumber: r.premise_number,
@@ -631,8 +766,14 @@ function CustomerDetail({
 
   const headerRows = rows(header.data);
   const activeOutageRows = rows(activeOutage.data);
+  useRecordRecent(
+    { kind: "customer", accountNumber },
+    header.loading ? null : headerRows[0]?.account_number,
+    headerRows[0]?.customer_name?.trim() || headerRows[0]?.service_address,
+  );
 
-  if (header.loading) return <div className="loading">Loading customer…</div>;
+  if (header.loading) return <QueryPending source={PREMISE_SOURCE} lines={3} />;
+  if (header.failure) return <EntityUnavailable failure={header.failure} onRetry={header.retry} />;
   if (header.error)   return <div className="error">{String(header.error)}</div>;
   if (headerRows.length === 0) return <div className="empty-state">No data</div>;
 
@@ -659,7 +800,7 @@ function CustomerDetail({
           <CoachCard recos={rows(recos.data)} recosLoading={recos.loading} />
           <TimelineCard rows={rows(timeline.data)} loading={timeline.loading} />
           <BillChart rows={rows(bills.data)} loading={bills.loading} />
-          <LoadProfileCard accountNumber={accountNumber} bills={rows(bills.data)} />
+          <LoadProfileCard accountNumber={accountNumber} bills={rows(bills.data)} billsLoading={bills.loading} />
           <ComplaintCard rows={rows(complaints.data)} loading={complaints.loading} />
           <OutageCard rows={rows(outages.data)} loading={outages.loading} />
         </TabsContent>
@@ -742,7 +883,7 @@ function AlertsBanner({ c, derOpps, activeOutage }: { c: HeaderRow; derOpps: Der
     });
   }
   // Predicted complaint risk — the ml_complaint_predictor score on the
-  // customer's latest billing cycle. Unlike the legacy CX churn band above,
+  // customer's latest billing cycle. Unlike the CX churn band above,
   // this is forward-looking (P(complaint in the next 30 days)) and comes with
   // the drivers + the outreach playbook for the most likely category.
   if (c.complaint_risk_tier === "high" || c.complaint_risk_tier === "elevated") {
@@ -782,8 +923,8 @@ function AlertsBanner({ c, derOpps, activeOutage }: { c: HeaderRow; derOpps: Der
   // NO record at all — possible unregistered ownership, not just a missed
   // rebate — so that gets the louder "warn" tone; a likely install that
   // matches the record is a quieter confirmation. EV moves with the
-  // customer (unlike PV, which is physically a premise attribute and now
-  // lives on the Premise inspector — see premise_header.sql).
+  // customer (unlike PV, which is physically a premise attribute and lives
+  // on the Premise inspector).
   if (bool(c.ev_likely_flag) && !bool(c.ev_on_record)) {
     items.push({
       tone: "warn",
@@ -848,7 +989,7 @@ function CoachCard({
   return (
     <div className="card coach-card">
       <h2>Top program offers</h2>
-      {recosLoading && <div className="loading">Loading…</div>}
+      {recosLoading && <QueryPending />}
       {!recosLoading && top.length === 0 && (
         <div className="subtle">No matching programs for this customer's segment.</div>
       )}
@@ -889,7 +1030,7 @@ function TimelineCard({ rows, loading }: { rows: TimelineRow[]; loading: boolean
         Move-in / move-out, rate switches, and meter swaps across this customer's
         service locations — the events behind the bills, outages and complaints below.
       </div>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length === 0 && <div className="empty-state">No service events on file.</div>}
       {rows.length > 0 && (
         <ul className="theme-list">
@@ -930,13 +1071,12 @@ function TimelineCard({ rows, loading }: { rows: TimelineRow[]; loading: boolean
 function AccountsPremisesTab({
   accountNumber, onShowAllLocations,
 }: { accountNumber: string; onShowAllLocations: (points: { lat: number; lon: number }[]) => void }) {
-  const params = useMemo(() => ({ account_number: sql.string(accountNumber) }), [accountNumber]);
-
-  const accountsPremises = useC360Query<AccountPremiseRow>("customer_accounts_premises", params);
-  const meters = useC360Query<MeterHistoryRow>("customer_meter_history", params);
-  const rates = useC360Query<RateHistoryRow>("customer_rate_history", params);
-  const changes = useC360Query<ProfileChangeRow>("customer_profile_changes", params);
-  const locations = useC360Query<CustomerLocationRow>("customer_locations", params);
+  const tab = useCustomerAccounts<AccountPanels>(accountNumber);
+  const accountsPremises = tab.panel("accounts_premises");
+  const meters = tab.panel("meters");
+  const rates = tab.panel("rates");
+  const changes = tab.panel("changes");
+  const locations = tab.panel("locations");
 
   const accountGroups = useMemo(() => {
     const byAccount = new Map<string, AccountPremiseRow[]>();
@@ -958,6 +1098,11 @@ function AccountsPremisesTab({
     }
     return Array.from(byPremise.entries());
   }, [meters.data]);
+
+  // One request answers every card: if it failed, say so once instead of
+  // letting each card read as "none on file".
+  if (tab.header.failure) return <EntityUnavailable failure={tab.header.failure} onRetry={tab.header.retry} />;
+  if (tab.header.error) return <div className="error">{String(tab.header.error)}</div>;
 
   const locationPoints = rows(locations.data).map((l) => ({ lat: Number(l.latitude), lon: Number(l.longitude) }));
 
@@ -982,7 +1127,7 @@ function AccountsPremisesTab({
           current-only view). Chain customers show N site accounts under a
           consolidated corporate bill.
         </div>
-        {accountsPremises.loading && <div className="loading">Loading…</div>}
+        {accountsPremises.loading && <QueryPending />}
         {!accountsPremises.loading && accountGroups.length === 0 && (
           <div className="empty-state">No accounts on file.</div>
         )}
@@ -1029,7 +1174,7 @@ function AccountsPremisesTab({
 
       <div className="card">
         <h2>Meter Installation History ({rows(meters.data).length})</h2>
-        {meters.loading && <div className="loading">Loading…</div>}
+        {meters.loading && <QueryPending />}
         {!meters.loading && metersByPremise.length === 0 && (
           <div className="empty-state">No meter installs on file.</div>
         )}
@@ -1058,7 +1203,7 @@ function AccountsPremisesTab({
 
       <div className="card">
         <h2>Rate History ({rows(rates.data).length})</h2>
-        {rates.loading && <div className="loading">Loading…</div>}
+        {rates.loading && <QueryPending />}
         {!rates.loading && rows(rates.data).length === 0 && (
           <div className="empty-state">No service agreements on file.</div>
         )}
@@ -1089,7 +1234,7 @@ function AccountsPremisesTab({
           Tracked attribute transitions from the SCD Type 2 history tables —
           critical-care registration and account status changes.
         </div>
-        {changes.loading && <div className="loading">Loading…</div>}
+        {changes.loading && <QueryPending />}
         {!changes.loading && rows(changes.data).length === 0 && (
           <div className="empty-state">No tracked changes on file.</div>
         )}
@@ -1184,7 +1329,7 @@ function BillChart({
   return (
     <div className="card">
       <h2>24-Month Usage vs Peer Benchmark</h2>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length > 0 && (
         <>
           <div style={{ width: "100%", height: 260 }}>
@@ -1241,8 +1386,8 @@ function BillChart({
 // ────────────────────────────────────────────────────────────────────
 
 function LoadProfileCard({
-  accountNumber, bills,
-}: { accountNumber: string; bills: BillRow[] }) {
+  accountNumber, bills, billsLoading,
+}: { accountNumber: string; bills: BillRow[]; billsLoading: boolean }) {
   // Months come from the bills table so the dropdown only offers months
   // we actually have data for. Default to the most-recent bill month.
   const months = useMemo(() => {
@@ -1266,7 +1411,10 @@ function LoadProfileCard({
     [accountNumber, month, dayType],
   );
 
-  const profile = useC360Query<LoadProfileRow>("customer_load_profile", params);
+  // Not before a month is known: an empty year_month is a query error. Pending
+  // until then, unless the bills have loaded with no months at all.
+  const query = useC360Query<LoadProfileRow>("customer_load_profile", params, { autoStart: Boolean(month) });
+  const profile = { ...query, loading: query.loading || (!month && billsLoading) };
 
   return (
     <div className="card">
@@ -1282,7 +1430,7 @@ function LoadProfileCard({
           </select>
         </div>
       </div>
-      {profile.loading && <div className="loading">Loading…</div>}
+      {profile.loading && <QueryPending />}
       {profile.error && <div className="error">{String(profile.error)}</div>}
       {!profile.loading && rows(profile.data).length > 0 && (
         <div style={{ width: "100%", height: 220 }}>
@@ -1315,12 +1463,14 @@ function ComplaintCard({
 }: { rows: ComplaintRow[]; loading: boolean }) {
   return (
     <div className="card">
-      <h2>Recent Complaints ({rows.length})</h2>
-      {loading && <div className="loading">Loading…</div>}
+      <h2>Recent Complaints ({Number(rows[0]?.n_in_window ?? 0)} in last 90 days)</h2>
+      {rows.length > 0 && <div className="subtle" style={{ marginBottom: 8 }}>Latest {rows.length} on file; the last 90 days are tagged.</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length === 0 && <div className="empty-state">No complaints on file.</div>}
       {rows.map((r) => (
         <div className="complaint-card" key={r.complaint_id}>
           <div className="meta">
+            {bool(r.in_window) && <span><span className="badge info">90d</span></span>}
             <span>{fmtDate(r.complaint_date)}</span>
             <span>•</span>
             <span>{r.channel}</span>
@@ -1348,7 +1498,7 @@ function OutageCard({
   return (
     <div className="card">
       <h2>Outage History ({rows.length})</h2>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length === 0 && <div className="empty-state">No outages recorded.</div>}
       {rows.length > 0 && (
         <table>

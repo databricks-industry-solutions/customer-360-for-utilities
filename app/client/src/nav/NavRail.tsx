@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { NAV_ITEMS, GROUP_LABEL, type NavGroup } from "./navConfig";
 
-const GROUPS: NavGroup[] = ["top", "reference"];
+const GROUPS: NavGroup[] = ["top", "reference", "settings"];
 
 export function NavRail({
   activeView, onSelect, collapsed,
@@ -31,7 +31,7 @@ export function NavRail({
         const label = GROUP_LABEL[group];
         return (
           <div key={group} className={`nav-group nav-group-${group}`}>
-            {!collapsed && <div className="nav-group-label">{label}</div>}
+            {!collapsed && label && <div className="nav-group-label">{label}</div>}
             {items.map((item) => {
               const Icon = item.icon;
               const isActive = item.id === activeView;
@@ -40,6 +40,7 @@ export function NavRail({
                   key={item.id}
                   type="button"
                   className={`nav-item${isActive ? " active" : ""}`}
+                  data-tour={`nav-${item.id}`}
                   onClick={() => onSelect(item.id)}
                   onMouseEnter={(e) => showTooltip(item.label, e.currentTarget)}
                   onMouseLeave={hideTooltip}

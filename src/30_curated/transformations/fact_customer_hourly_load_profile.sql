@@ -31,7 +31,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_customer_hourly_load_profile (
   CONSTRAINT fk_fchlp_premise FOREIGN KEY (premise_id) REFERENCES dim_premise (premise_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fchlp_service_point FOREIGN KEY (service_point_id) REFERENCES dim_service_point (service_point_id) NOT ENFORCED RELY
 )
-COMMENT 'Hourly load profile averaged per (service_point_id, year_month, day_type, hour_of_day) — physical only, no account_id/customer_id (see fact_meter_readings_monthly for as-of account/customer attribution). Carries premise_id (a structural, non-temporal property of the usage point). Joins dim_service_point / dim_premise by id. Source: raw_meter_readings.'
+COMMENT 'One row per service point, month, day type and hour of day: the average hourly load. The customer for each month is in fact_meter_readings_monthly.'
 AS
 
 WITH up_attr AS (

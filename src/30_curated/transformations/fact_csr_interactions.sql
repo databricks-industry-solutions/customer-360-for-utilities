@@ -32,7 +32,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_csr_interactions (
   CONSTRAINT fk_fci_date FOREIGN KEY (started_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY,
   CONSTRAINT fk_fci_agent FOREIGN KEY (agent_id) REFERENCES dim_agent (agent_id) NOT ENFORCED RELY
 )
-COMMENT 'CSR Interactions fact. Genesys session-level rows with complaint linkage. Key columns (customer_id, account_id) are durable BIGINT keys; agent_id keeps its natural string code.'
+COMMENT 'One row per contact-center interaction, with its queue, agent, outcome and any linked complaint.'
 AS
 
 SELECT

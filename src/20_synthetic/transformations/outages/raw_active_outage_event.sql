@@ -30,7 +30,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_active_outage_event (
     'assessing','dispatched','en_route','on_site'
   ))
 )
-COMMENT 'Active Outage Event — real-time OMS snapshot of outages OPEN as of the demo now (${as_of_date} 19:30). A synthesized active winter storm across a cluster of feeders so the "currently out of power" map layer has live incidents. PK: active_outage_id. circuit_id shared with raw_active_outage_customer_impact for fan-out.'
+COMMENT 'One row per outage open at the demo''s "now" (as-of date, 19:30): a simulated winter storm across a cluster of circuits.'
 AS
 
 WITH

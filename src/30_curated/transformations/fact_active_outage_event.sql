@@ -25,7 +25,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_active_outage_event (
   centroid_lon             DOUBLE,
   _ingested_at             TIMESTAMP
 )
-COMMENT 'Active Outage Event fact — real-time OMS snapshot of open outages with restoration ETA, crew status, and a lat/lon centroid of the impacted premises for map plotting. One row per active incident.'
+COMMENT 'One row per open outage, with its restoration estimate, crew status and the centre of the affected premises.'
 AS
 
 WITH

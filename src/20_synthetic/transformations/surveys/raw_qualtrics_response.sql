@@ -1,7 +1,7 @@
 -- Qualtrics Response — one row per (survey, customer) response.
--- ~80K rows: ~50K NPS responses across 8 quarterly surveys, ~30K CSAT
--- responses (10% post-call rate on Genesys interactions), a few thousand
--- custom outage/DSM/move-in event-triggered responses.
+-- NPS responses from 8 quarterly surveys, CSAT responses (10% post-call rate
+-- on Genesys interactions), and a smaller set of custom outage/DSM/move-in
+-- event-triggered responses.
 --
 -- NPS score 0-10 biased by:
 --   archetype (engaged -> promoter, cost_stressed -> detractor)
@@ -12,13 +12,16 @@
 -- (lights up the unstructured-text demo beat). Comment skews to detractor
 -- + passive scores; promoters rarely leave comments.
 
+-- Notes:
+-- NPS responses cover current customers only (prior customers excluded).
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_qualtrics_response (
   CONSTRAINT non_null_response_id  EXPECT (response_id IS NOT NULL),
   CONSTRAINT non_null_survey_id    EXPECT (survey_id IS NOT NULL),
   CONSTRAINT non_null_customer_id  EXPECT (customer_id IS NOT NULL),
   CONSTRAINT valid_score           EXPECT (score >= 0 AND score <= 10)
 )
-COMMENT 'Qualtrics survey responses. NPS (quarterly relationship), CSAT (post-call transactional), and custom event-triggered surveys. NPS scores propagate archetype + recent outage / complaint exposure. ~5% of NPS responses include LLM-generated open-ended comment. NPS responses cover current customers only (prior-customer customers excluded). PK: response_id. FK: survey_id -> qualtrics_survey; customer_id -> raw_customer.'
+COMMENT 'One row per Qualtrics survey response: quarterly NPS, post-call CSAT and event-triggered surveys. A few NPS responses include a written comment.'
 AS
 
 WITH
@@ -54,7 +57,6 @@ nps_candidates AS (
 nps_responding AS (
   SELECT *,
     -- 25% sampled, 30% of sampled respond -> 7.5% response rate per quarter.
-    -- That's ~3,800 responses/quarter × 8 quarters ≈ 30K NPS responses.
     DATE_ADD(launch_date, CAST(r_day * 75 AS INT)) AS response_date
   FROM nps_candidates
   WHERE r_sample < 0.25 AND r_respond < 0.30
@@ -142,7 +144,8 @@ SELECT
         WHEN GREATEST(0, LEAST(10, ROUND(raw_score, 0))) <= 8 THEN 0.05  -- passives sometimes
         ELSE                                                       0.02  -- promoters rarely
       END
-    THEN ai_query(
+    -- llm_text = off (dev targets): a fixed placeholder, no LLM call.
+    THEN CASE WHEN '${llm_text}' = 'off' THEN 'Placeholder survey comment (llm_text off).' ELSE ai_query(
       '${llm_endpoint}',
       CONCAT(
         'Simulate a one-sentence (15-30 word) customer comment on an annual ',
@@ -167,7 +170,7 @@ SELECT
         END,
         '. Output ONLY the comment, no preamble, no quotes.'
       )
-    )
+    ) END
     ELSE CAST(NULL AS STRING)
   END                                                                AS comment_text,
 

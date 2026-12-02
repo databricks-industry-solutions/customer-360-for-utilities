@@ -15,5 +15,5 @@
     "isolatedModules": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["server/**/*.ts", "client/**/*.ts", "client/**/*.tsx"]
+  "include": ["server/**/*.ts", "client/**/*.ts", "client/**/*.tsx", "tests/**/*.ts", "*.config.ts"]
 }

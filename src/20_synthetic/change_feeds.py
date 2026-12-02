@@ -7,8 +7,8 @@
 # MAGIC requires a STREAMING source, and Databricks does not allow streaming from
 # MAGIC a materialized view — so (unlike the rest of this SDP-only bundle) the
 # MAGIC feeds are written here as plain managed Delta tables, which ARE
-# MAGIC streamable. This is a deliberate, documented exception to the otherwise
-# MAGIC SDP-only design, to enable the genuine AUTO CDC feature in the curated layer.
+# MAGIC streamable. This is a deliberate exception to the otherwise SDP-only
+# MAGIC design, needed for AUTO CDC in the curated layer.
 # MAGIC
 # MAGIC Both feeds are recomputed deterministically (xxhash64) and OVERWRITTEN
 # MAGIC each run; the curated SCD2 tables therefore run triggered + full-refresh
@@ -49,7 +49,9 @@ print(f"Writing change feeds to {catalog}.{schema} (seed={seed}, as_of={as_of})"
 # + an UPDATE row for the ~50% of critical-care customers who registered
 # mid-window (pre-registration version carries critical_care_flag = FALSE).
 spark.sql(f"""
-CREATE OR REPLACE TABLE raw_customer_changes AS
+CREATE OR REPLACE TABLE raw_customer_changes
+COMMENT 'One row per customer profile version: the starting profile, plus a change when a customer registers for critical care mid-window. Feeds the customer history.'
+AS
 WITH base AS (
   SELECT
     customer_id, customer_type, n_premises_owned, customer_class, income_band,
@@ -104,7 +106,9 @@ print("  raw_customer_changes:", spark.table("raw_customer_changes").count(), "r
 # + an UPDATE row for accounts that later suspended/closed (live mid-window;
 # prior-customer accounts just before the 2017 fact window).
 spark.sql(f"""
-CREATE OR REPLACE TABLE raw_account_changes AS
+CREATE OR REPLACE TABLE raw_account_changes
+COMMENT 'One row per account status version: the account as opened, plus a change when it is later suspended or closed. Feeds the account history.'
+AS
 WITH base AS (
   SELECT
     a.account_id, a.customer_id, a.premise_id, a.parent_account_id, a.account_group,

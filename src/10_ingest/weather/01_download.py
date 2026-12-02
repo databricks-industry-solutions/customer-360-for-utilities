@@ -75,7 +75,7 @@ print(f"Geoids:  {_geoids or 'all'}")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 0: Skip-if-exists scope check
+# MAGIC ## Step 0: Skip-if-exists scope check
 
 # COMMAND ----------
 
@@ -109,7 +109,7 @@ if not _force_download and _existing_scope() == _scope:
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 1: List & download weather CSVs from OEDI S3 (parallel, keyless)
+# MAGIC ## Step 1: List & download weather CSVs from OEDI S3 (parallel, keyless)
 
 # COMMAND ----------
 
@@ -219,7 +219,7 @@ if failed:
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 2: Copy local CSVs → UC volume
+# MAGIC ## Step 2: Copy local CSVs → UC volume
 
 # COMMAND ----------
 

@@ -5,7 +5,7 @@
 -- install_date is anchored to premise_service_attrs.in_service_date with a
 -- meter-replacement jitter — the utility's AMI rollout completed around 2014, so
 -- smart meters generally install in 2010-2018 even if the service itself goes
--- back further.
+-- back further. No meter installs after ${as_of_date}.
 --
 -- METER SWAPS (hierarchy nuance): most service_points have ONE meter that is
 -- never removed. A ~7% cohort of older smart meters (installed before 2017)
@@ -16,12 +16,16 @@
 -- cohort is deterministic via hash(service_point_id, 'meter_swap', seed), so the
 -- two emitters (this table and meter_installation) agree without shared state.
 
+-- Notes:
+-- meter_seq orders the meters at a service point (1 = original,
+-- 2 = replacement).
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_meter (
   CONSTRAINT non_null_meter_number     EXPECT (meter_number IS NOT NULL),
   CONSTRAINT non_null_service_point_id EXPECT (service_point_id IS NOT NULL),
   CONSTRAINT non_null_serial_number    EXPECT (serial_number IS NOT NULL)
 )
-COMMENT 'Meter — CIM EndDeviceAsset (physical meter). One or more meters per service_point: every service_point has an original meter, and a ~7% cohort of pre-2017 smart meters also has a replacement meter installed during the 2017-2018 swap window (original then has status=replaced). Realistic utility fleet manufacturer mix (Itron / Landis+Gyr / Sensus / Honeywell / GE). meter_seq orders meters at a service_point (1=original, 2=replacement); meter_installation turns these into an effective-dated bridge. PK: meter_number. FK: service_point_id -> raw_service_point. CIM: EndDeviceAsset.'
+COMMENT 'One row per physical meter. Every service point has its original meter; some also have a replacement installed during the 2017-2018 meter swap.'
 AS
 
 WITH base AS (
@@ -50,12 +54,15 @@ meters AS (
 
     -- Install date. Smart-meter rollout was 2010-2018 in the utility's service territory; anchor
     -- to in_service_date but clamp into the AMI window when smart. AMR meters
-    -- can be much older — bounded to in_service_date.
+    -- can be much older — bounded to in_service_date. Never after as_of_date:
+    -- the jitter shrinks to the time left before it.
     CASE
       WHEN is_smart_meter THEN
-        DATE_ADD(GREATEST(in_service_date, MAKE_DATE(2010, 1, 1)), CAST(r_install * 365 * 8 AS INT))
+        DATE_ADD(GREATEST(in_service_date, MAKE_DATE(2010, 1, 1)),
+                 CAST(r_install * LEAST(365 * 8, GREATEST(0, DATEDIFF(DATE'${as_of_date}', GREATEST(in_service_date, MAKE_DATE(2010, 1, 1))))) AS INT))
       ELSE
-        DATE_ADD(in_service_date, CAST(r_install * 365 * 15 AS INT))
+        DATE_ADD(in_service_date,
+                 CAST(r_install * LEAST(365 * 15, GREATEST(0, DATEDIFF(DATE'${as_of_date}', in_service_date))) AS INT))
     END                                                            AS install_date,
 
     -- Swap cohort: ~7% of smart meters installed before 2017 get rotated in

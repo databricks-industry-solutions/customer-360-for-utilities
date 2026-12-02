@@ -1,8 +1,8 @@
 -- Demo config anchor — the single app-side source of truth for "now" and the
 -- display window.
 -- App queries CROSS JOIN this 1-row table and express windows relative to
--- cfg.as_of_date (e.g. DATE_SUB(cfg.as_of_date, cfg.complaint_window_days))
--- instead of a literal DATE'2018-12-31'. Static/derived from bundle vars —
+-- cfg.as_of_date (e.g. DATE_SUB(cfg.as_of_date, cfg.complaint_window_days)).
+-- Static/derived from bundle vars —
 -- same "small reference table" shape as ref_cx_targets, but sourced from
 -- ${as_of_date}/${history_months} rather than a hand-authored VALUES list.
 --
@@ -12,7 +12,7 @@
 -- exposed here so the app has one non-literal place to read them from.
 
 CREATE OR REFRESH MATERIALIZED VIEW curated_demo_config
-COMMENT 'Demo config anchor — the app''s single source of truth for "now" (as_of_date) and the display window (history_months), plus the fixed complaint/billing lookback conventions. Always exactly 1 row; app queries CROSS JOIN it instead of hardcoding date literals.'
+COMMENT 'One row per demo dataset: its "today" (as_of_date), the history window the app shows, and the fixed complaint and billing lookbacks.'
 AS
 SELECT
   DATE'${as_of_date}'                    AS as_of_date,

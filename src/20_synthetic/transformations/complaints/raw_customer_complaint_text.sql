@@ -21,7 +21,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_customer_complaint_text (
   CONSTRAINT non_null_verbatim     EXPECT (verbatim_text IS NOT NULL),
   CONSTRAINT valid_language        EXPECT (language IN ('en','es'))
 )
-COMMENT 'Customer Complaint Text — LLM-generated verbatim complaint narratives. One row per complaint_event. Generated via ai_query against databricks-meta-llama-3-1-8b-instruct with structured prompt embedding category, sub_category, bill shock, outage exposure, channel, and archetype tone. ~5% of ES-preference customers get Spanish output. PK: complaint_id (1:1 with customer_complaint_event).'
+COMMENT 'One row per complaint, holding its verbatim text as the customer wrote or said it (LLM-generated; Spanish for some Spanish-preference customers).'
 AS
 
 WITH
@@ -103,7 +103,12 @@ SELECT
   complaint_id,
   language,
   -- Call the Foundation Model. SDP runs this in parallel across partitions.
-  ai_query('${llm_endpoint}', prompt)                                AS verbatim_text,
-  '${llm_endpoint}'                                                  AS llm_endpoint,
+  -- llm_text = off (dev targets): a fixed placeholder, no LLM call (the
+  -- constant CASE is folded away at plan time).
+  CASE WHEN '${llm_text}' = 'off'
+       THEN 'Placeholder complaint text (llm_text off).'
+       ELSE ai_query('${llm_endpoint}', prompt)
+  END                                                                AS verbatim_text,
+  CASE WHEN '${llm_text}' = 'off' THEN 'none' ELSE '${llm_endpoint}' END AS llm_endpoint,
   current_timestamp()                                                AS _ingested_at
 FROM with_prompt;

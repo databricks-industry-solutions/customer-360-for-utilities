@@ -1,6 +1,6 @@
 # The single orchestrating Job. Task DAG:
 #   10_ingest (downloads + SDP) → 20_synthetic (SDP) → 30_curated (SDP + notebooks)
-#   → 40_ml (features SDP + train/score/comments)
+#   → 40_ml (features SDP + train/score/comments) → 50_serving (lakebase_refresh)
 # App-setup jobs (Genie space, focus set) live in resources/app.yml and run
 # separately after the app is deployed.
 #
@@ -249,5 +249,24 @@ resources:
               catalog: ${var.catalog}
               schema: ${var.schema}
               apply_data_asset_tags: ${var.apply_data_asset_tags}
+
+        # ─────────────────────────── 50_serving ─────────────────────────
+        # The app's Lakebase serving layer: the
+        # profile tables carry ML badges, so it waits for every score task.
+        - task_key: lakebase_refresh
+          depends_on:
+            - { task_key: pipe_curated }
+            # Never publish curated data its own gate rejected.
+            - { task_key: curated_contract_assertions }
+            - { task_key: pv_detector_score }
+            - { task_key: ev_detector_score }
+            - { task_key: complaint_predictor_score }
+            # A serving view copies its source columns' comments once, when
+            # it's first created, and keeps them across refreshes, so they
+            # must be in place first (curated_table_comments updates existing
+            # views).
+            - { task_key: curated_table_comments }
+          run_job_task:
+            job_id: ${resources.jobs.lakebase_refresh.id}
 
       queue: { enabled: true }

@@ -16,6 +16,10 @@
 -- paperless) are biased by the holding customer's archetype. Commercial rate
 -- tier depends on the PREMISE sqft. All dates anchor to ${as_of_date}.
 
+-- Notes:
+-- Rate schedules follow the utility's: D1 standard residential, D1.2 critical
+-- care, D3 low-income, D8 EV TOU, and D3/D4/D6 commercial by size.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_customer_account (
   CONSTRAINT non_null_account_id  EXPECT (account_id IS NOT NULL),
   CONSTRAINT non_null_customer_id EXPECT (customer_id IS NOT NULL),
@@ -24,7 +28,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_customer_account (
   ),
   CONSTRAINT valid_status EXPECT (current_status IN ('active','suspended','closed'))
 )
-COMMENT 'Customer Account — CIM CustomerAccount, one billing account per premise (customer→account is 1:many). Commercial-chain accounts are grouped under a corporate_parent account via parent_account_id (consolidated billing). Prior-customer turnover premises carry a closed account that ended before or within the fact window. Rate schedule follows the utility''s rate schedule (D1 standard residential, D1.2 critical care, D3 low-income, D8 EV TOU, D3/D4/D6 commercial by size). PK: account_id. FK: customer_id -> customer.customer_id, premise_id -> premises.premise_id, parent_account_id -> customer_account.account_id.'
+COMMENT 'One row per billing account, one per premise and occupant. Chain accounts can roll up to a parent account for consolidated billing.'
 AS
 
 -- ── Per-premise account context (current customer) ──────────────────────────
@@ -166,10 +170,10 @@ prior_accounts AS (
   WHERE m.has_prior_customer
 ),
 
--- Landlord-vacancy account — one CLOSED
--- historical account showing the landlord itself billing-responsible for
--- its vacancy-showcase premise, before the current tenant moved in. Purely
--- additive: the current tenant's own account (current_accounts) is untouched.
+-- Landlord-vacancy account: one CLOSED historical account showing the
+-- landlord itself billing-responsible for its vacancy-showcase premise, before
+-- the current tenant moved in. The current tenant's own account
+-- (current_accounts) is left untouched.
 landlord_vacancy_accounts AS (
   SELECT
     md5(CONCAT(ctx.premise_id, '_acct_landlord_vacancy'))          AS account_id,

@@ -63,7 +63,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_customer_billing (
   CONSTRAINT non_null_period               EXPECT (bill_period_end IS NOT NULL),
   CONSTRAINT non_negative_total_kwh        EXPECT (total_kwh >= 0)
 )
-COMMENT 'Customer Billing — CIM CustomerBilling, one row per (account, service_agreement, monthly period). AMI is keyed by service point; each month is aggregated from hourly AMI and attributed to the billing account via the as-of service_agreement in force that month (so a rate switcher is billed res_d1 before the switch and the new rate after). Applies representative 2018 investor-owned-utility rate schedules with TOU split + peak demand, and carries forward the unpaid portion of prior bills (partial-pay residue + fully unpaid). PK: bill_id. FK: account_id -> raw_customer_account; service_agreement_id -> raw_service_agreement; service_point_id -> raw_service_point.'
+COMMENT 'One row per account, service agreement and monthly bill. Usage comes from the hourly meter readings, priced on the rate in force that month, with unpaid balances carried forward.'
 AS
 
 WITH
@@ -115,7 +115,7 @@ reading_attr AS (
    AND (a.termination_date IS NULL OR CAST(ami.timestamp_utc AS DATE) < a.termination_date)
 ),
 
--- Aggregate the now-correctly-attributed readings to (account,
+-- Aggregate the readings, attributed to their account, to (account,
 -- service_agreement, month). A transition month naturally produces two rows
 -- (one per account/service point) instead of one; an ordinary month produces
 -- exactly one.
@@ -189,12 +189,13 @@ line_items AS (
         WHEN rate_schedule LIKE 'res_%' THEN 0.156
         ELSE                                 0.092
       END                                                            AS net_metering_credit,
-    -- service_point_id-qualified: a transition month's two rows share
-    -- account_id/bill_year/bill_month but have different service_point_id
-    -- — without this, both rows would collide on the
-    -- same bill_id. A no-op for every non-split account (still exactly one
-    -- service point per account per month).
-    md5(CONCAT(account_id, '_', service_point_id, '_', CAST(bill_year AS STRING), '_', LPAD(CAST(bill_month AS STRING), 2, '0'))) AS bill_id,
+    -- One id per row of this table's grain. A transition month's two rows
+    -- share account_id/bill_year/bill_month and differ by service_point_id
+    -- (relocation) or only by service_agreement_id (a rate switch on the
+    -- same service point); without both qualifiers those rows would collide
+    -- on one bill_id, and so would their payments (raw_payment_history
+    -- derives payment_id from bill_id).
+    md5(CONCAT(account_id, '_', service_point_id, '_', service_agreement_id, '_', CAST(bill_year AS STRING), '_', LPAD(CAST(bill_month AS STRING), 2, '0'))) AS bill_id,
     DATE_ADD(LAST_DAY(MAKE_DATE(bill_year, bill_month, 1)), 1)       AS bill_date,
     DATE_ADD(LAST_DAY(MAKE_DATE(bill_year, bill_month, 1)), 15)      AS due_date
   FROM monthly_usage
@@ -276,7 +277,9 @@ monthly_carry AS (
     premise_id,
     bill_period_end,
     MIN(agr_effective_date)   AS agr_effective_date,
-    MIN(service_point_id)       AS carrier_service_point_id,
+    -- The carrier row is one row: a same-service-point rate switch has two
+    -- rows with the same service_point_id, told apart by service_agreement_id.
+    MIN(named_struct('sp', service_point_id, 'sa', service_agreement_id)) AS carrier,
     SUM(row_unpaid_carry)     AS month_unpaid_carry
   FROM classified
   GROUP BY account_id, premise_id, bill_period_end
@@ -287,7 +290,7 @@ monthly_running AS (
     account_id,
     premise_id,
     bill_period_end,
-    carrier_service_point_id,
+    carrier,
     COALESCE(SUM(month_unpaid_carry) OVER (
       PARTITION BY account_id
       -- agr_effective_date tiebreaks a transition month's two same-account,
@@ -330,15 +333,18 @@ SELECT
   ROUND(c.row_unpaid_carry, 2)                                       AS unpaid_carry,
 
   -- Previous balance is shared per (account, premise, month) — attributed
-  -- only to the carrier row (MIN service_point_id that month) so summing
-  -- across a sub-metered premise's sibling bills never double-counts it.
+  -- only to the carrier row (MIN (service_point_id, service_agreement_id)
+  -- that month) so summing across a sub-metered premise's sibling bills, or
+  -- a rate switch's two lines, never double-counts it.
   ROUND(
-    CASE WHEN c.service_point_id = mr.carrier_service_point_id THEN mr.previous_balance ELSE 0.0 END,
+    CASE WHEN c.service_point_id = mr.carrier.sp AND c.service_agreement_id = mr.carrier.sa
+         THEN mr.previous_balance ELSE 0.0 END,
   2)                                                                 AS previous_balance,
 
   ROUND(
     c.current_charges +
-    CASE WHEN c.service_point_id = mr.carrier_service_point_id THEN mr.previous_balance ELSE 0.0 END,
+    CASE WHEN c.service_point_id = mr.carrier.sp AND c.service_agreement_id = mr.carrier.sa
+         THEN mr.previous_balance ELSE 0.0 END,
   2)                                                                 AS total_amount_due,
 
   current_timestamp()                                                AS _ingested_at

@@ -1,48 +1,11 @@
 import { useMemo } from "react";
-import { useC360Query } from "../queryUtils";
-import { sql } from "@databricks/appkit-ui/js";
 import { rows } from "../queryUtils";
+import { PREMISE_SOURCE, useCustomerEntity } from "../hooks/usePremiseEntity";
+import { EntityUnavailable } from "../ServingNotices";
 import { PivotChips, LinkageStrip, type InspectorSubject, type PremiseRosterEntry } from "../PremiseInspector";
 import { localityText } from "../filters";
-
-// ────────────────────────────────────────────────────────────────────
-// Local formatting helpers (mirrors of ExplorerMap.tsx, intentionally
-// not shared — each consumer can diverge without coupling)
-// ────────────────────────────────────────────────────────────────────
-
-function num(n: number | string | null | undefined): number {
-  if (n == null) return 0;
-  const v = typeof n === "string" ? Number(n) : n;
-  return Number.isFinite(v) ? v : 0;
-}
-// useC360Query returns BOOLEAN columns as "true"/"false" strings.
-function bool(b: boolean | string | null | undefined): boolean {
-  return b === true || b === "true";
-}
-function fmtNum(n: number | string | null | undefined, frac = 0): string {
-  if (n == null) return "—";
-  const v = typeof n === "string" ? Number(n) : n;
-  if (!Number.isFinite(v)) return "—";
-  return v.toLocaleString(undefined, { maximumFractionDigits: frac });
-}
-function fmtKwh(n: number | string | null | undefined): string {
-  if (n == null) return "—";
-  const v = typeof n === "string" ? Number(n) : n;
-  if (!Number.isFinite(v)) return "—";
-  return `${Math.round(v).toLocaleString()} kWh`;
-}
-function fmtUSD(n: number | string | null | undefined): string {
-  if (n == null) return "—";
-  const v = typeof n === "string" ? Number(n) : n;
-  if (!Number.isFinite(v)) return "—";
-  return `$${v.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-}
-function fmtDate(s: string | null | undefined): string {
-  if (!s) return "—";
-  const d = new Date(s);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-}
+import { QueryPending } from "../QueryPending";
+import { fmtDate, fmtKwh, fmtNum, fmtUSD, numOrZero, bool } from "../format";
 
 // ────────────────────────────────────────────────────────────────────
 // Row types
@@ -66,7 +29,7 @@ interface DrillHeaderRow {
   rate_display_name: string; account_status: string;
   complaint_risk_pct: number | null; complaint_risk_tier: string | null;
   complaint_risk_category: string | null;
-  // Linkage context (customer_header.sql): what sits below/around this grain.
+  // Linkage context: what sits below/around this grain.
   current_premises: number | null; current_accounts: number | null;
   parent_org_name: string | null;
 }
@@ -75,6 +38,8 @@ interface DrillComplaintRow {
   category: string; sub_category: string; severity: string;
   sentiment_label: string; resolution_status: string;
   verbatim_text: string; verbatim_language: string;
+  in_window: boolean | string; // in the 90-day complaint window
+  n_in_window: number | string; // all in-window complaints (same on every row, pre-LIMIT)
 }
 interface DrillOutageRow {
   impact_id: string; affected_start: string; minutes_out: number;
@@ -117,14 +82,18 @@ export function CustomerDrillPanel({
   const closeBtn = backToGroup
     ? <button className="cell-back" onClick={onClose} title="Back to the group">← Group</button>
     : <button className="cell-close" onClick={onClose}>×</button>;
-  const params = useMemo(() => ({ account_number: sql.string(accountNumber) }), [accountNumber]);
-  const header = useC360Query<DrillHeaderRow>("customer_header", params);
-  const complaints = useC360Query<DrillComplaintRow>("customer_complaints", params);
-  const outages = useC360Query<DrillOutageRow>("customer_outages", params);
-  const recos = useC360Query<DrillRecoRow>("customer_recommendations", params);
+  // The full drawer's request (shared through useEntity's cache when the
+  // drawer opens next): header + panels in one Lakebase read.
+  const entity = useCustomerEntity<DrillHeaderRow, {
+    complaints: DrillComplaintRow; outages: DrillOutageRow; recommendations: DrillRecoRow; premises: DrillPremiseRow;
+  }>(accountNumber);
+  const header = entity.header;
+  const complaints = entity.panel("complaints");
+  const outages = entity.panel("outages");
+  const recos = entity.panel("recommendations");
   // Current-premise roster for the Premise chip's location picker (only used
   // when the customer holds >1 current premise).
-  const premisesQ = useC360Query<DrillPremiseRow>("customer_premises", params);
+  const premisesQ = entity.panel("premises");
   const premiseRoster: PremiseRosterEntry[] = useMemo(
     () => rows(premisesQ.data).map((r) => ({
       premiseNumber: r.premise_number,
@@ -141,9 +110,12 @@ export function CustomerDrillPanel({
     return (
       <aside className="cell-drill">
         <div className="cell-drill-header">
-          <h3>{header.loading ? "Loading customer…" : "Customer not found"}</h3>
+          <h3>{header.loading ? "Customer" : header.error ? "Couldn't load customer" : "Customer not found"}</h3>
           {closeBtn}
         </div>
+        {header.loading && <QueryPending source={PREMISE_SOURCE} lines={3} />}
+        {!header.loading && header.failure && <EntityUnavailable failure={header.failure} onRetry={header.retry} />}
+        {!header.loading && header.error && !header.failure && <div className="error">{String(header.error)}</div>}
       </aside>
     );
   }
@@ -161,11 +133,11 @@ export function CustomerDrillPanel({
   if (bool(c.critical_care_flag)) alerts.push({ tone: "info", text: "Critical-care medical" });
   if (bool(c.liheap_eligible)) alerts.push({ tone: "info", text: "LIHEAP-eligible" });
   if (bool(c.high_user_flag)) alerts.push({ tone: "warn", text: "High usage" });
-  if (num(c.recent_outage_minutes_90d) > 240) alerts.push({ tone: "warn", text: "Heavy outages" });
+  if (numOrZero(c.recent_outage_minutes_90d) > 240) alerts.push({ tone: "warn", text: "Heavy outages" });
   if (bool(c.payment_late_flag)) alerts.push({ tone: "warn", text: "Paid late" });
 
-  const peerP75 = num(c.peer_p75_avg_monthly_kwh);
-  const usagePct = peerP75 > 0 ? Math.round((num(c.avg_monthly_kwh_12mo) / peerP75) * 100) : null;
+  const peerP75 = numOrZero(c.peer_p75_avg_monthly_kwh);
+  const usagePct = peerP75 > 0 ? Math.round((numOrZero(c.avg_monthly_kwh_12mo) / peerP75) * 100) : null;
 
   return (
     <aside className="cell-drill">
@@ -236,15 +208,17 @@ export function CustomerDrillPanel({
       </div>
 
       <div className="card cell-drill-section">
-        <h4>Complaints ({cmp.length})</h4>
+        <h4>Complaints ({Number(cmp[0]?.n_in_window ?? 0)} in last 90 days)</h4>
+        {cmp.length > 0 && <div className="subtle">Latest {cmp.length} on file; the last 90 days are tagged.</div>}
         {complaints.loading ? (
-          <div className="loading">Loading…</div>
+          <QueryPending />
         ) : cmp.length === 0 ? (
           <div className="subtle">No complaints on file.</div>
         ) : (
           cmp.map((r) => (
             <div className="complaint-card" key={r.complaint_id}>
               <div className="meta">
+                {bool(r.in_window) && <span className="badge info">90d</span>}
                 <span>{fmtDate(r.complaint_date)}</span>
                 <span>·</span>
                 <span>{r.category} / {r.sub_category.replace(/_/g, " ")}</span>
@@ -260,13 +234,13 @@ export function CustomerDrillPanel({
       <div className="card cell-drill-section">
         <h4>Outage history ({out.length})</h4>
         {outages.loading ? (
-          <div className="loading">Loading…</div>
+          <QueryPending />
         ) : out.length === 0 ? (
           <div className="subtle">No outages recorded.</div>
         ) : (
           <ul className="theme-list">
             {out.slice(0, 8).map((r) => {
-              const mins = num(r.minutes_out);
+              const mins = numOrZero(r.minutes_out);
               const h = Math.floor(mins / 60), m = mins % 60;
               return (
                 <li key={r.impact_id}>
@@ -282,7 +256,7 @@ export function CustomerDrillPanel({
       <div className="card cell-drill-section">
         <h4>Best-fit programs</h4>
         {recos.loading ? (
-          <div className="loading">Loading…</div>
+          <QueryPending />
         ) : recoList.length === 0 ? (
           <div className="subtle">No matching programs for this segment.</div>
         ) : (
@@ -298,7 +272,7 @@ export function CustomerDrillPanel({
       </div>
 
       <div className="selection-actions">
-        <button className="sel-action primary" onClick={() => onOpenFull({ kind: "customer", accountNumber })}>
+        <button className="sel-action primary" data-tour="open-full" onClick={() => onOpenFull({ kind: "customer", accountNumber })}>
           Expand full profile →
         </button>
       </div>

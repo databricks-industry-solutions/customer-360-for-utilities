@@ -20,7 +20,7 @@ CREATE OR REFRESH MATERIALIZED VIEW weather_calendar_map (
   kwh_scale     DOUBLE,
   _ingested_at  TIMESTAMP
 )
-COMMENT 'One row per display date in the demo''s display window (as_of_date minus history_months, trailing). Maps each display_date to an analog source_date in the fixed AMY2018 source library (same month, nearest day-of-week; Feb 29 borrows Feb 28) plus a deterministic kwh_scale YoY factor. Consulted by raw_meter_readings and the per-year event-calendar generators. PK: display_date.'
+COMMENT 'One row per date in the display window, mapped to the 2018 weather and load-shape date it borrows (same month, nearest weekday) and a year-over-year usage scale.'
 AS
 
 WITH

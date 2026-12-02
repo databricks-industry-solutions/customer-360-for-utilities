@@ -144,6 +144,33 @@ for table, key in [
         description=f"No duplicate {key} values in {table}",
     ))
 
+# ── 1b. Event-grain PK uniqueness for facts and the raw generators behind them ─
+# A customer with two current accounts (relocation, second home) once fanned
+# the complaint/session/inquiry generators out per account, duplicating event
+# ids; fact_customer_complaints then squared the duplicates, which showed up
+# as repeated rows in the drill-in complaint list.
+
+for table, key in [
+    ("raw_customer_complaint_event", "complaint_id"),
+    ("raw_customer_complaint_text",  "complaint_id"),
+    ("fact_customer_complaints",     "complaint_id"),
+    ("raw_portal_session",           "session_id"),
+    ("raw_interaction",              "interaction_id"),
+    # A same-service-point rate switch once gave its two billing lines one
+    # bill_id (and their payments one payment_id), so every bill_id join
+    # fanned out 2x2 in the drawers.
+    ("raw_customer_billing",         "bill_id"),
+    ("fact_customer_billing",        "bill_id"),
+    ("raw_payment_history",          "payment_id"),
+    ("fact_payment_history",         "payment_id"),
+]:
+    CHECKS.append(Check(
+        name=f"pk_unique_{table}",
+        sql=_pk_dupes(table, key),
+        severity="error",
+        description=f"No duplicate {key} values in {table}",
+    ))
+
 # ── 2. Orphan FKs for RELY relationships ──────────────────────────────────────
 
 RELY_FKS = [
@@ -235,6 +262,41 @@ CHECKS.append(Check(
         "link_end_date. An inverted window empties the hierarchy_version "
         "intersection and strands the customer's outage/timeline views."
     ),
+))
+
+CHECKS.append(Check(
+    name="sa_closed_rows_have_valid_interval",
+    sql="""
+        SELECT COUNT(*) AS violations
+        FROM dim_service_agreement
+        WHERE termination_date IS NOT NULL AND effective_date >= termination_date
+    """,
+    severity="error",
+    description="dim_service_agreement: every terminated agreement has effective_date < termination_date",
+))
+
+CHECKS.append(Check(
+    name="no_meter_installed_after_as_of",
+    sql="""
+        SELECT COUNT(*) AS violations
+        FROM dim_meter m
+        CROSS JOIN curated_demo_config cfg
+        WHERE m.install_date > cfg.as_of_date
+    """,
+    severity="error",
+    description="dim_meter: no meter is installed after the demo's as_of_date",
+))
+
+CHECKS.append(Check(
+    name="no_der_installed_after_as_of",
+    sql="""
+        SELECT COUNT(*) AS violations
+        FROM fact_der_adoption d
+        CROSS JOIN curated_demo_config cfg
+        WHERE d.install_date > cfg.as_of_date
+    """,
+    severity="error",
+    description="fact_der_adoption: no solar, EV, heat pump or thermostat is installed after the demo's as_of_date",
 ))
 
 CHECKS.append(Check(
@@ -408,8 +470,9 @@ CHECKS.append(Check(
     """,
     severity="error",
     description=(
-        "bridge_customer_hierarchy: at least one hero-chain row exists. "
-        "Chains are now guaranteed by explicit seed mechanism."
+        "bridge_customer_hierarchy: at least one multi-site chain row exists. "
+        "The seeded chain fixtures guarantee this; an empty bridge means the "
+        "chain seeding in raw_premise_customer_map did not run."
     ),
 ))
 
@@ -694,7 +757,7 @@ CHECKS.append(Check(
     severity="error",
     description=(
         "hierarchy_version: every bridge_customer_account window that has an "
-        "overlapping SA + BAP path is represented (trap-4 coverage). Accounts "
+        "overlapping service-agreement and account-premise-link path is represented. Accounts "
         "with zero valid downstream edges are correctly absent."
     ),
 ))
@@ -999,14 +1062,13 @@ CHECKS.append(Check(
 
 # ── Resolver coverage — every account-bearing customer resolves to a premise ───
 #
-# customer_outages.sql / customer_active_outage.sql / customer_timeline.sql
-# resolve an account_number to its customer, then to premises via
-# hierarchy_version keyed on hv.customer_id (direct scope — the customer's own
+# The customer drawer's outage, active-outage and timeline panels resolve an
+# account_number to its customer, then to premises via hierarchy_version keyed on hv.customer_id (direct scope — the customer's own
 # service paths, not the parent portfolio roll-up). If a customer with a real
 # account has no hierarchy_version row under its own customer_id, all three
-# queries return zero rows for that account. Premise-less parties are the only
+# panels are empty for that account. Premise-less parties are the only
 # legitimate absences: a commercial_parent holds no account (never reached by
-# these queries) and a landlord_portfolio party owns premises through
+# these panels) and a landlord_portfolio party owns premises through
 # bridge_premise_owner, not through a service path.
 
 CHECKS.append(Check(

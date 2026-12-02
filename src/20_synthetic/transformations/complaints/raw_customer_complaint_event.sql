@@ -1,5 +1,5 @@
 -- Customer Complaint Event — CIM CustomerComplaint. One row per complaint.
--- ~15-20K events over 2017+2018 with structured fields derived deterministically
+-- Events over 2017-2018 with structured fields derived deterministically
 -- from the causal stack (archetype × bill_shock × outages × arrears).
 --
 -- Propensity model (monthly probability):
@@ -32,6 +32,10 @@
 --   prev_balance > $300          -> 'billing_process' / 'payment_plan_request'
 --   else                          -> 'customer_service' or 'service_quality' by hash
 
+-- Notes:
+-- driver_bill_id / driver_outage_id link back to the triggering record when
+-- there is one.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_customer_complaint_event (
   CONSTRAINT non_null_complaint_id EXPECT (complaint_id IS NOT NULL),
   CONSTRAINT non_null_customer_id  EXPECT (customer_id IS NOT NULL),
@@ -45,7 +49,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_customer_complaint_event (
     'open','in_progress','resolved','escalated'
   ))
 )
-COMMENT 'Customer Complaint Event — CIM CustomerComplaint. ~15-20K events over 2017+2018, propensity-driven from bill shock + outages + archetype + arrears. driver_bill_id / driver_outage_id link back to the triggering record when applicable. PK: complaint_id. FK: customer_id -> raw_customer.'
+COMMENT 'One row per customer complaint, driven by bill shocks, outages and arrears. Links to the bill or outage that triggered it, when there was one.'
 AS
 
 WITH
@@ -90,14 +94,17 @@ bills AS (
 
 -- Outage exposure in the 30 days before each bill_period_end.
 outages_30d AS (
+  -- One row per (customer, period) before the join: `bills` is per account, so
+  -- a customer billed on two accounts in a period would count each outage twice.
+  -- COUNT(oci.outage_id) so a period with no outage counts 0, not 1.
   SELECT
     b.customer_id,
     b.bill_period_end,
-    COUNT(*) AS outages_count_30d,
+    COUNT(oci.outage_id) AS outages_count_30d,
     COALESCE(SUM(oci.minutes_out), 0) AS outage_minutes_30d,
     MAX(oci.minutes_out)              AS max_outage_minutes_30d,
     MAX(oci.outage_id)                AS most_recent_outage_id
-  FROM bills b
+  FROM (SELECT DISTINCT customer_id, bill_period_end FROM bills) b
   LEFT JOIN ${outages_schema}.raw_outage_customer_impact oci
     ON oci.customer_id = b.customer_id
    AND oci.affected_start BETWEEN b.bill_period_end - INTERVAL 30 DAYS
@@ -143,9 +150,11 @@ candidates AS (
   LEFT JOIN outages_30d o
     ON o.customer_id = b.customer_id AND o.bill_period_end = b.bill_period_end
   JOIN ${customer_master_schema}.raw_customer c USING (customer_id)
+  -- The bill's own account (1:1). Joining on customer_id instead fanned out for
+  -- customers with two current accounts (relocation, second home) and
+  -- duplicated every complaint_id they drew.
   JOIN ${customer_master_schema}.raw_customer_account a
-    ON a.customer_id = c.customer_id
-   AND a.account_group IN ('standard','corporate_parent')   -- exactly one account per current customer (no chain fan-out)
+    ON a.account_id = b.account_id
 ),
 
 with_propensity AS (

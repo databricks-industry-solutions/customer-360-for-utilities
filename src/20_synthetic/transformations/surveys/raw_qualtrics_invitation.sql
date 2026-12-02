@@ -19,15 +19,15 @@
 -- covers NPS only; CSAT survey health stays volume-only (labeled honestly
 -- in the app).
 --
--- ~25% of (survey × current-customer customer) pairs are invited per
--- quarterly NPS survey -> comparable row count to nps_candidates in
--- raw_qualtrics_response.sql (~200K invited rows across 8 quarters).
+-- ~25% of (survey × current customer) pairs are invited per quarterly NPS
+-- survey, a set comparable in size to nps_candidates in
+-- raw_qualtrics_response.sql.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_qualtrics_invitation (
   CONSTRAINT non_null_survey_id   EXPECT (survey_id IS NOT NULL),
   CONSTRAINT non_null_customer_id EXPECT (customer_id IS NOT NULL)
 )
-COMMENT 'Invited (sampled) population for quarterly NPS surveys, including those who did not respond — the response-rate denominator raw_qualtrics_response.sql discards. responded_flag reuses the same deterministic xxhash64 draw as raw_qualtrics_response.sql, so it agrees with that table by construction. NPS only (CSAT has no invite/decline step modeled). PK: (survey_id, customer_id). FK: survey_id -> qualtrics_survey; customer_id -> raw_customer.'
+COMMENT 'One row per survey and customer invited to a quarterly NPS survey, including those who never responded (the response-rate denominator).'
 AS
 
 SELECT

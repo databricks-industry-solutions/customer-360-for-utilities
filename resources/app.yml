@@ -1,6 +1,7 @@
 # The Customer 360 map application (AppKit) + its Genie/focus-set setup jobs.
 # Deploy the built app tree (app/deploy/, produced by `npm run build`), then run
-# app_focus_set_setup once; app_genie_space is optional (enables "Ask the map").
+# app_focus_set_setup and app_feedback_setup once; app_genie_space is optional
+# (enables "Ask the map").
 
 resources:
   apps:
@@ -11,17 +12,33 @@ resources:
       # OBO scopes forwarded to the end-user token. Deliberately NOT set here:
       # SP-mode targets must OMIT the field entirely, because the databricks
       # Terraform provider round-trips an empty list `[]` back as null and aborts
-      # the apply ("inconsistent result after apply"). Each OBO target re-adds it
-      # via a per-target resources override in databricks.yml (= [sql,
-      # dashboards.genie]) — currently dev, external, and internal; only the
-      # vestigial `prod` target is still SP and omits it. check-release-config.py's
-      # cross-check is None-guarded, so an absent field for SP targets is fine.
-      # See databricks.yml var app_user_api_scopes.
+      # the apply ("inconsistent result after apply"). The one OBO target
+      # (`internal`) re-adds it via a per-target resources override in
+      # databricks.yml (= [sql, dashboards.genie]); every other target is sp and
+      # omits it. check-release-config.py's cross-check is None-guarded, so an
+      # absent field for SP targets is fine. See databricks.yml var
+      # app_user_api_scopes.
       resources:
         - name: sql-warehouse
           sql_warehouse:
             id: ${var.warehouse_id}
             permission: CAN_USE
+        # Lakebase (resources/lakebase.yml). The platform injects PGHOST,
+        # PGDATABASE, PGUSER, ... and app.yaml maps LAKEBASE_ENDPOINT from it.
+        # CAN_CONNECT_AND_CREATE: the SP creates and owns app_state; serving
+        # tables are SELECT-only, granted by the lakebase_post_sync task.
+        - name: postgres
+          postgres:
+            branch: ${resources.postgres_projects.lakebase.name}/branches/production
+            database: ${resources.postgres_projects.lakebase.name}/branches/production/databases/databricks-postgres
+            permission: CAN_CONNECT_AND_CREATE
+        # Basemap tiles (resources/basemap.yml). Read as the app SP in every
+        # auth mode: the basemap is not customer data.
+        - name: basemap
+          uc_securable:
+            securable_full_name: ${resources.volumes.basemap.catalog_name}.${resources.volumes.basemap.schema_name}.${resources.volumes.basemap.name}
+            securable_type: VOLUME
+            permission: READ_VOLUME
 
   jobs:
     app_focus_set_setup:
@@ -41,6 +58,7 @@ resources:
             base_parameters:
               catalog: ${var.catalog}
               app_schema: ${var.schema}
+              apply_data_asset_tags: ${var.apply_data_asset_tags}
 
     app_focus_set_ttl:
       name: ${bundle.name}_app_focus_set_ttl
@@ -63,6 +81,49 @@ resources:
               catalog: ${var.catalog}
               app_schema: ${var.schema}
               retention_hours: "24"
+
+    app_feedback_setup:
+      name: ${bundle.name}_app_feedback_setup
+      description: "Creates the ${var.schema}_feedback.app_feedback volume and table behind the app's Submit Feedback button. Idempotent; run once after deploy."
+      usage_policy_id: ${var.serverless_usage_policy_id}
+      tags: ${var.data_asset_tags}
+      environments:
+        - environment_key: default
+          spec:
+            client: ${var.serverless_version}
+      tasks:
+        - task_key: create_feedback
+          environment_key: default
+          notebook_task:
+            notebook_path: ../app/setup/04_feedback_setup.py
+            base_parameters:
+              catalog: ${var.catalog}
+              feedback_schema: ${var.schema}_feedback
+              apply_data_asset_tags: ${var.apply_data_asset_tags}
+
+    app_feedback_sweep:
+      name: ${bundle.name}_app_feedback_sweep
+      description: "Daily: deletes feedback past retention (90 days) and screenshots with no row after 24 h. Set delete_feedback_ids to remove specific submissions now."
+      usage_policy_id: ${var.serverless_usage_policy_id}
+      tags: ${var.data_asset_tags}
+      schedule:
+        quartz_cron_expression: "0 30 4 * * ?"
+        timezone_id: America/Detroit
+      environments:
+        - environment_key: default
+          spec:
+            client: ${var.serverless_version}
+      tasks:
+        - task_key: sweep
+          environment_key: default
+          notebook_task:
+            notebook_path: ../app/setup/05_feedback_sweep.py
+            base_parameters:
+              catalog: ${var.catalog}
+              feedback_schema: ${var.schema}_feedback
+              retention_days: "90"
+              delete_feedback_ids: ""
+              orphan_min_age_hours: "24"
 
     app_genie_space:
       name: ${bundle.name}_app_genie_space
@@ -88,3 +149,6 @@ resources:
               # Genie ACL grantee selection: sp → app SP, obo → viewer_grantee.
               auth_mode: ${var.app_auth_mode}
               viewer_grantee: ${var.viewer_grantee}
+              # This target's space: update exactly it when set; when blank the
+              # notebook adopts only a space over this catalog.schema, else creates one.
+              space_id: ${var.genie_space_id}

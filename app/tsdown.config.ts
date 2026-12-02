@@ -20,6 +20,7 @@ export default defineConfig({
   external: [
     // Native bindings — must stay in node_modules at runtime.
     /^@grpc\/.*/,            // grpc has native addons
+    /^@ast-grep\/.*/,        // native; imported at load, so stage-deploy ships it
     "protobufjs",            // depends on grpc
     // Build-time only (never imported at runtime, here just to stop tsdown
     // from chasing them):

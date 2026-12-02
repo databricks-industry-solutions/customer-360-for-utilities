@@ -1,4 +1,4 @@
--- Premise dimension. ~50K rows. Joins the FEMA-anchored premise
+-- Premise dimension. Joins the FEMA-anchored premise
 -- record with synthesized building characteristics. Adds the
 -- ResStock-aligned building_subtype that AMI uses (Single-Family
 -- Detached / Multi-Family / Mobile Home / Small/Medium/Large Office).
@@ -11,6 +11,9 @@
 -- fix is to declare the explicit SRID actually stored, GEOMETRY(0), matching
 -- the geometry(0) the SELECT produces (ST_GeomFromWKT/ST_Point-style results
 -- carry no SRID). With every column typed, premise_id can be a declared PK.
+--
+-- premise_number is the canonical lowercase, unbraced FEMA UUID; source_building_id
+-- keeps the raw braced FEMA value for lineage.
 
 CREATE OR REFRESH MATERIALIZED VIEW dim_premise (
   premise_id         BIGINT    NOT NULL PRIMARY KEY,
@@ -37,7 +40,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_premise (
   sqft_band          STRING,
   _ingested_at       TIMESTAMP
 )
-COMMENT 'Premise dimension. One row per sampled FEMA building inside the utility service territory. Adds the ResStock-aligned building_subtype derivation that downstream AMI math uses. premise_id is the durable BIGINT key; premise_number is the canonical unbraced lowercase FEMA UUID natural key; source_building_id is the raw FEMA value (braced) for lineage. Carries native GEOMETRY (centroid_point/footprint_polygon), declared as GEOMETRY(0) to match the stored SRID.'
+COMMENT 'One row per premise: a building in the service territory, with its location, footprint and building characteristics.'
 AS
 
 SELECT
@@ -88,9 +91,8 @@ SELECT
   p.longitude,
   p.centroid_point,
   p.footprint_polygon,
-  -- The demo territory is climate zone 5A. Hardcoded for now; if the demo
-  -- ever pivots to a multi-zone utility this becomes a join to a
-  -- climate_zone dim.
+  -- The demo territory is a single climate zone (5A), hardcoded. A utility
+  -- spanning several zones should join to a climate-zone dimension instead.
   '5A' AS climate_zone,
   -- sqft band for peer-group benchmarks.
   CASE

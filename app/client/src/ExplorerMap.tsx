@@ -1,7 +1,8 @@
-import { useState, useMemo, useCallback, useRef, useEffect, Component, type ReactNode } from "react";
+import { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import Map, {
   Source,
   Layer,
+  AttributionControl,
   NavigationControl,
   ScaleControl,
   type MapRef,
@@ -9,51 +10,26 @@ import Map, {
   type MapLayerMouseEvent,
 } from "react-map-gl/maplibre";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { cellToBoundary } from "h3-js";
-import { ScatterplotLayer, PolygonLayer } from "@deck.gl/layers";
+import "./map/maplibreSetup";
+import { cellToBoundary, cellToLatLng, getResolution, latLngToCell } from "h3-js";
 import { useC360Query } from "./queryUtils";
-import { sql } from "@databricks/appkit-ui/js";
 import { rows } from "./queryUtils";
-import { LineChart, Line, ResponsiveContainer } from "recharts";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { DeckOverlay } from "./DeckOverlay";
-import { formatUnitCount, unitLabel, type CountUnit } from "./units";
-import { PremiseDrillCard, shortId, type InspectorSubject } from "./PremiseInspector";
+import { PremiseDrillCard, type InspectorSubject } from "./PremiseInspector";
 import type { Grain } from "./subject";
 import {
-  CUSTOMER_CLASS_OPTIONS,
-  USAGE_BAND_OPTIONS,
-  ENGAGEMENT_OPTIONS,
-  ISSUE_FLAG_OPTIONS,
   type FilterState,
   emptyFilterState,
   toggleSet,
-  togglePartition,
   activeFilterCount,
   filterStrings,
-  localityText,
-  FilterGroup,
 } from "./filters";
 import {
-  BASEMAP,
   INITIAL_VIEW,
   LAYERS,
-  NUMERIC_COLOR_STOPS,
-  NUMERIC_COLOR_STOPS_REVERSED,
-  NUMERIC_LEGEND_GRADIENT,
-  NUMERIC_LEGEND_GRADIENT_REVERSED,
-  NULL_COLOR,
-  THEME_PALETTE,
-  DEFAULT_THEME_COLOR,
   h3ResolutionForZoom,
-  hexResReadout,
-  HEX_RES_MIN,
-  HEX_RES_MAX,
   colorForValue,
-  CUSTOMER_DOT_RADIUS,
   CUSTOMER_DOT_RADIUS_METERS,
-  CUSTOMER_DOT_MAX_PX,
   POINTS_FETCH_ZOOM,
   POINTS_LIMIT,
   DOTS_FADE_START,
@@ -62,331 +38,68 @@ import {
   PROGRAM_ADOPTION_PALETTE,
   derLabelForProgram,
   hexToRgb,
-  type LayerSpec,
-  type RGB,
 } from "./mapConstants";
-import type { CellRow, ProgramCellRow, ActiveOutageCellRow, ActiveOutagePointRow, PointRow, Bounds, FocusSummary } from "./mapTypes";
+import type { CellRow, ProgramCellRow, ActiveOutageCellRow, ActiveOutagePointRow, PointRow, Bounds } from "./mapTypes";
 import { useViewportFetch, perfMark, perfMeasure } from "./hooks/useViewportFetch";
+import { useTerritoryQuery } from "./hooks/useTerritoryQuery";
+import { useTerritory } from "./map/useTerritory";
+import { bitsToBase64, cohortSpreads, rowsToBits } from "./map/cohort";
+import { type DotNum as DotNumField, type DotSet, type TerritoryOutagePoint, DOT_FLAG, EMPTY_DOTS, dotFlag, dotPaint, pointDots } from "./map/dots";
+import type { Filters as TerritoryFilters, Grain as TerritoryGrain } from "./map/aggregate";
+import { FOCUS_EXPLICIT_ID_CAP } from "./focusLimits";
+import { registerBasemapProtocols } from "./map/basemapStyle";
+import { BasemapControls } from "./map/BasemapControls";
+import { useWarehouseStatusWhile } from "./hooks/useWarehouseStatusWhile";
+import { usePrograms } from "./hooks/useReference";
 import { padBounds, boundsContain, initialBoundsFromView, VIEWPORT_PAD, pointInPolygon, polygonsIntersect } from "./mapGeometry";
 import { CustomerDrillPanel } from "./rail/CustomerDrillPanel";
+import { registerMapCapture, useFeedbackContext } from "./feedback/registry";
+import { fmtNum, numOrZero } from "./format";
+import { type SavedFocusGroup, unusedGroupName } from "./appState";
+import { registerMapDemo, type MapDemoHandle } from "./demo/registry";
+import { stringsToTerritoryFilters } from "./map/savedGroups";
+import { EMPTY_ROWS, type ProgramRow, type ActiveOutageIncidentRow, type TerritoryRow } from "./mapTypes";
+import { cellsToGeoJSON, MIN_CUSTOMERS_FOR_COLOR, HEX_FILL_OPACITY, HEX_LINE_OPACITY, HEX_FILL_OPACITY_PINNED, HEX_LINE_OPACITY_PINNED, COHORT_OUTLINE_OPACITY, numericColorExpression, categoricalColorExpression } from "./map/choropleth";
+import { MAP_PERF, mapPerf, type MapPerfProbe } from "./map/mapPerf";
+import { COMPLAINT_THEME_LABEL } from "./mapConstants";
+import { useDebounce } from "./hooks/useDebounce";
+import { MapErrorBoundary } from "./MapErrorBoundary";
+import { useGroupAnalytics } from "./rail/useGroupAnalytics";
+import { MapLegend } from "./map/MapLegend";
+import { FocusPanel } from "./rail/FocusPanel";
+import { useFocusSet } from "./map/useFocusSet";
+import { mapCanvasCapture } from "./map/mapCapture";
+import { flyToBounds } from "./map/camera";
+import { useAskTheMap } from "./rail/useAskTheMap";
+import { useSavedFocusGroups } from "./rail/useSavedFocusGroups";
+import { useBasemapLayer } from "./map/useBasemapLayer";
+import { buildDeckLayers, deckTooltip } from "./map/deckLayers";
+import { ExplorerContextBar } from "./map/ExplorerContextBar";
+import { MapToolbar } from "./map/MapToolbar";
+import { MapChat } from "./rail/MapChat";
+import { FocusGroupBuilder } from "./rail/FocusGroupBuilder";
 
-// ────────────────────────────────────────────────────────────────────
-// Types (shared types imported from mapTypes.ts; local-only types below)
-// ────────────────────────────────────────────────────────────────────
+// Self-hosted basemap: register the pmtiles + glyph protocols before any
+// <Map> mounts.
+registerBasemapProtocols();
 
-interface ProgramRow {
-  program_id: string;
-  program_name: string;
-  program_type: string;
-  customer_segment: string;
-  rebate_amount_usd: number;
-  avg_annual_kwh_saved: number;
-  n_enrolled: number;
+// Hexes smaller than this don't set the colour scale's range (see minVal/maxVal).
+const SCALE_MIN_CUSTOMERS = 10;
+// The demo tour's hot spot is at least this big, so its rate means something.
+const HOT_CELL_MIN_CUSTOMERS = 25;
+
+// The grain as the cells routes read it: anything but premise/customer/owner is customer.
+const territoryGrain = (g: string): TerritoryGrain => (g === "premise" || g === "owner" ? g : "customer");
+
+// The rail's filters as the territory's Filters: the same lists /cells and
+// /points parse from filterStrings.
+function territoryFilters(f: FilterState): TerritoryFilters {
+  return stringsToTerritoryFilters(filterStrings(f));
 }
-
-interface ActiveOutageIncidentRow {
-  active_outage_id: string;
-  circuit_id: number;
-  centroid_lat: number;
-  centroid_lon: number;
-  cause_code: string;
-  weather_category: string;
-  crew_status: string;
-  n_customers_out: number;
-  n_critical_care_out: number;
-  started_at: string;
-  minutes_out_so_far: number;
-  estimated_restoration_at: string;
-  eta_minutes: number;
-  is_major_event_day: boolean;
-}
-
-interface TerritoryRow { min_lat: number; max_lat: number; min_lon: number; max_lon: number; }
-
-
-// Stable empty array so `genieCustomers` keeps a constant reference when no
-// Genie filter is active (avoids needless deck layer rebuilds).
-const EMPTY_ROWS: PointRow[] = [];
-
-// Starter prompts for the empty chat state — mirrors the Genie space's own
-// SAMPLE_QUESTIONS (app/setup/01_create_genie_space.py) so the two surfaces
-// stay consistent.
-const ASK_MAP_EXAMPLES = [
-  "Show me the customers who complain about high bills",
-  "Which customers are payment-stressed and have filed 2 or more complaints in the last 90 days?",
-  "How many critical-care customers had more than 4 hours of outages in the last 90 days?",
-];
-
-// One turn of the "Ask the map" conversation: the question, and — once it
-// resolves — Genie's answer, which can be a text narrative, a result table,
-// and/or a matched customer set (rendered as dots + listed in the right rail).
-interface GenieTurn {
-  id: number;
-  question: string;
-  status: "thinking" | "done" | "error";
-  text?: string;
-  columns?: string[];
-  rows?: (string | null)[][];
-  customers?: PointRow[];
-  count?: number;
-  // Genie hit its row cap (GENIE_ROW_CAP) before returning all matches — the
-  // answer is a partial sample, not the full match set.
-  truncated?: boolean;
-  error?: string;
-}
-
-// ────────────────────────────────────────────────────────────────────
-// Helpers
-// ────────────────────────────────────────────────────────────────────
-
-// padBounds, boundsContain imported from ./mapGeometry
-
-function h3ToPolygon(h3Index: string) {
-  const boundary = cellToBoundary(h3Index);
-  const ring = boundary.map(([lat, lng]) => [lng, lat]);
-  ring.push(ring[0]);
-  return { type: "Polygon" as const, coordinates: [ring] };
-}
-
-
-function num(n: number | string | null | undefined): number {
-  if (n == null) return 0;
-  const v = typeof n === "string" ? Number(n) : n;
-  return Number.isFinite(v) ? v : 0;
-}
-// useC360Query (config/queries/*.sql results) returns BOOLEAN columns as
-// the literal strings "true"/"false", not real JS booleans — "false" is a
-// truthy non-empty string, so a bare truthy check is always true. Every
-// BOOLEAN column sourced from useC360Query MUST go through bool() before
-// a truthy check. (Booleans fed by the /api/genie/* fetch endpoints are
-// already coerced server-side in dbx.ts and don't need this.)
-function bool(b: boolean | string | null | undefined): boolean {
-  return b === true || b === "true";
-}
-
-// Cell aggregate rows → GeoJSON polygons. Copies EVERY field on the row into
-// feature.properties, so any `layer.property` renders without maintaining an
-// allow-list here: add a metric to the SQL + a LAYERS entry and it just works.
-// h3_index and dominant_theme stay strings; every other field is coerced
-// numeric (the warehouse-direct routes return numbers as JSON strings). One
-// mapper serves the base, program, and active-outage cell shapes alike.
-const CELL_STRING_FIELDS = new Set(["h3_index", "dominant_theme"]);
-function cellsToGeoJSON(rows: ReadonlyArray<Record<string, unknown>> | null | undefined) {
-  const list = rows || [];
-  if (list.length === 0) return { type: "FeatureCollection" as const, features: [] };
-  // Every row in a batch shares one column set (a single SQL result shape), so
-  // classify the metric columns ONCE here rather than per row — the map body
-  // below then does no Object.keys()/Set lookups on the hot path (a viewport
-  // can hold 20k+ cells at fine H3 resolution).
-  const keys = Object.keys(list[0]);
-  const hasTheme = keys.includes("dominant_theme");
-  const numericKeys = keys.filter((k) => !CELL_STRING_FIELDS.has(k));
-  return {
-    type: "FeatureCollection" as const,
-    features: list.map((r) => {
-      const h3 = String(r.h3_index);
-      const properties: Record<string, number | string> = { h3_index: h3 };
-      // Empty / absent theme normalizes to "none" so the categorical palette's
-      // "none" entry matches (mirrors the old `dominant_theme || "none"`).
-      if (hasTheme) properties.dominant_theme = (r.dominant_theme as string) || "none";
-      for (const key of numericKeys) properties[key] = num(r[key] as number | string | null | undefined);
-      return {
-        type: "Feature" as const,
-        properties,
-        geometry: h3ToPolygon(h3),
-      };
-    }),
-  };
-}
-
-// Cohort definer passed to writeFocus — mirrors the server's accepted body shapes.
-// grain is sent for hex/hexes commits to drive the grain-following spread.
-type FocusDef = {
-  sql?: string;
-  filters?: { customerClasses?: string; usageBands?: string; engagementTiers?: string; issueFlags?: string };
-  hex?: { cellId: string; resolution: number };
-  hexes?: string[];
-  hexRes?: number;
-  premiseNumbers?: string[];
-  accountNumbers?: string[];
-  grain?: string;
-};
-
-// One-level undo snapshot captured at each writeFocus call so clearFocus can
-// offer a "Focus cleared · Undo" toast that replays the last cohort.
-type FocusSnapshot = {
-  def: FocusDef;
-  label: string;
-  provisional?: number;
-  selectionPoly: [number, number][] | null;
-  selectedCell: string | null;
-};
-
-// Minimum customer count for a cell to get its metric color. Set to 1 so
-// every cell the data produces is painted — `exec_map_cells` only emits cells
-// with at least one customer, so this colors them all. The population is a
-// sparse sample (at res 9 the median cell has ~2 customers), so a higher guard
-// would blank the bulk of fine-resolution cells; keeping it at 1 lets the
-// choropleth densify continuously across the whole slider range.
-const MIN_CUSTOMERS_FOR_COLOR = 1;
-
-
-// "Complaint volume" can be focused on one complaint sub-category via a Theme
-// sub-dropdown. Values are fact_customer_complaints.sub_category; grouped by
-// category for a readable <optgroup> menu. "" = all complaints (the default).
-const COMPLAINT_THEME_GROUPS: { category: string; options: { value: string; label: string }[] }[] = [
-  { category: "Billing",          options: [{ value: "high_bill_dispute", label: "High bill dispute" }, { value: "unexpected_charges", label: "Unexpected charges" }] },
-  { category: "Billing process",  options: [{ value: "payment_plan_request", label: "Payment plan request" }] },
-  { category: "Customer service", options: [{ value: "long_hold_time", label: "Long hold time" }, { value: "rude_agent", label: "Rude agent" }] },
-  { category: "Outage",           options: [{ value: "extended_outage", label: "Extended outage" }, { value: "restoration_delay", label: "Restoration delay" }, { value: "frequent_outages", label: "Frequent outages" }] },
-  { category: "Program",          options: [{ value: "dsm_rebate_delay", label: "Rebate delay" }, { value: "ev_program_enrollment", label: "EV program enrollment" }] },
-  { category: "Service quality",  options: [{ value: "voltage_fluctuation", label: "Voltage fluctuation" }, { value: "brownout", label: "Brownout" }] },
-];
-const COMPLAINT_THEME_LABEL: Record<string, string> = Object.fromEntries(
-  COMPLAINT_THEME_GROUPS.flatMap((g) => g.options.map((o) => [o.value, o.label])),
-);
-
-// Zoom-driven hand-off for the value choropleth → customer dots. The hexagons
-// carry the zoomed-out view at full strength below DOTS_FADE_START, then fade
-// out FAST and EARLY — fully gone by HEX_FADE_END, well before the dots finish
-// fading in (DOTS_FADE_END). The quick fade is deliberate: by this zoom the
-// cells are at fine H3 resolution where the sampled population leaves many
-// low-n cells painted gray/transparent, so a slow fade would leave a dark
-// "puzzle" of sparse cells and seams hanging under the dots. Evaluated on the
-// GPU per frame (MapLibre zoom expression), so it needs no React state.
-const HEX_FADE_END = 11.6;       // fill fully gone here (DOTS_FADE_START + 0.6)
-const HEX_LINE_FADE_END = 11.4;  // seams drop even sooner — they read as the "puzzle"
-const HEX_FILL_OPACITY: any = [
-  "interpolate", ["linear"], ["zoom"],
-  DOTS_FADE_START, 0.6,
-  HEX_FADE_END, 0,
-];
-const HEX_LINE_OPACITY: any = [
-  "interpolate", ["linear"], ["zoom"],
-  DOTS_FADE_START, 0.3,
-  HEX_LINE_FADE_END, 0,
-];
-// Pinned-Hexes render mode: hold at the fade curves' own starting values
-// (what hexes already look like below DOTS_FADE_START) at every zoom,
-// instead of fading out — "this tier, always" rather than "this tier, for
-// now".
-const HEX_FILL_OPACITY_PINNED = 0.6;
-const HEX_LINE_OPACITY_PINNED = 0.3;
-// When a focus group is active, the choropleth cells ARE the cohort (the
-// /cells query itself is scoped to the cohort's customers — see the cells
-// fetch below), so the base fill needs no dimming. A thin accent outline on
-// those same cells traces the cohort's edge; it fades out on the same window
-// as the rest of the hex tier so it hands off cleanly to the dots' own
-// `in_focus` highlight.
-const COHORT_OUTLINE_OPACITY: any = [
-  "interpolate", ["linear"], ["zoom"],
-  DOTS_FADE_START, 0.9,
-  HEX_FADE_END, 0,
-];
-
-// MapLibre expression: interpolate a numeric property to a color stop.
-// Normalizes by clamping to the dynamic [min, max] computed from the
-// data so the gradient always uses the full range. Cells with too few
-// customers fall through to NULL_COLOR (gray).
-function numericColorExpression(property: string, min: number, max: number, reversed: boolean): any {
-  const range = max - min || 1;
-  const stops = (reversed ? NUMERIC_COLOR_STOPS_REVERSED : NUMERIC_COLOR_STOPS).flatMap(
-    ([t, c]) => [min + t * range, c],
-  );
-  return [
-    "case",
-    // Low-n guard: short-circuit to gray when the cell lacks customers.
-    ["<", ["to-number", ["coalesce", ["get", "n_customers"], 0]], MIN_CUSTOMERS_FOR_COLOR],
-    NULL_COLOR,
-    ["all", ["has", property], ["!=", ["get", property], null]],
-    ["interpolate", ["linear"], ["to-number", ["get", property]], ...stops],
-    NULL_COLOR,
-  ];
-}
-
-// MapLibre expression: discrete color per dominant theme.
-// Same low-n guard so a single-complaint cell doesn't dominate visually.
-function categoricalColorExpression(property: string): any {
-  const matchPairs = Object.entries(THEME_PALETTE).flatMap(([k, v]) => [k, v]);
-  return [
-    "case",
-    ["<", ["to-number", ["coalesce", ["get", "n_customers"], 0]], MIN_CUSTOMERS_FOR_COLOR],
-    NULL_COLOR,
-    [
-      "match",
-      ["get", property],
-      ...matchPairs,
-      DEFAULT_THEME_COLOR,
-    ],
-  ];
-}
-
-function fmtNum(n: number | string | null | undefined, frac = 0): string {
-  if (n == null) return "—";
-  const v = typeof n === "string" ? Number(n) : n;
-  if (!Number.isFinite(v)) return "—";
-  return v.toLocaleString(undefined, { maximumFractionDigits: frac });
-}
-
-function fmtKwh(n: number | string | null | undefined): string {
-  if (n == null) return "—";
-  const v = typeof n === "string" ? Number(n) : n;
-  if (!Number.isFinite(v)) return "—";
-  return `${Math.round(v).toLocaleString()} kWh`;
-}
-
-
-
-// Compact duration for outage ETAs / time-out, e.g. "2h 15m" or "45m".
-function fmtDuration(mins: number | string | null | undefined): string {
-  const m = Math.round(num(mins));
-  if (m <= 0) return "—";
-  const h = Math.floor(m / 60), r = m % 60;
-  return h > 0 ? `${h}h ${r}m` : `${r}m`;
-}
-
-// Generic debounce hook. Returns a value that only updates after `delay` ms of
-// stability. Used to batch rapid filter-chip toggles into a single warehouse
-// request while keeping map navigation (bounds/zoom) changes immediate.
-function useDebounce<T>(value: T, delay: number): T {
-  const [debounced, setDebounced] = useState<T>(value);
-  useEffect(() => {
-    const id = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(id);
-  }, [value, delay]); // eslint-disable-line react-hooks/exhaustive-deps
-  return debounced;
-}
-
-// useViewportFetch is imported from ./hooks/useViewportFetch
 
 // ────────────────────────────────────────────────────────────────────
 // ExplorerMap — the Explorer geographic command center
 // ────────────────────────────────────────────────────────────────────
-
-// Error boundary so a render-time bug (bad query response shape, etc.)
-// shows a recoverable message instead of blanking the whole tab.
-class MapErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
-  state = { error: null as Error | null };
-  static getDerivedStateFromError(error: Error) { return { error }; }
-  componentDidCatch(err: Error) { console.error("ExplorerMap render error:", err); }
-  render() {
-    if (this.state.error) {
-      return (
-        <div className="card error" style={{ margin: 16 }}>
-          Explorer map crashed: {this.state.error.message}.
-          <button
-            className="theme-toggle"
-            style={{ marginLeft: 12 }}
-            onClick={() => this.setState({ error: null })}
-          >
-            Retry
-          </button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 // A fly-to + select request handed in from the top-bar customer search (or
 // the profile drawer's "Show all locations" action). `points`, when present
@@ -406,56 +119,6 @@ export interface MapFocusRequest {
   points?: { lat: number; lon: number }[];
 }
 
-// Group analytics for the focus cohort (or the whole territory by default).
-// Lifted OUT of the rail so the SAME loaded result and the SAME loading flag
-// drive both the right-rail FocusPanel AND the top context bar — so the headline
-// count reveals on one frame in both places, instead of the bar (fed by the
-// faster /api/focus/set) jumping a beat before the rail (fed by this query).
-function useGroupAnalytics(
-  sessionId: string,
-  focusActive: boolean,
-  focusVersion: number,
-  focusPending: boolean,
-  filters: FilterState,
-) {
-  const [data, setData] = useState<GroupAnalytics | null>(null);
-  // Which cohort version the displayed metrics belong to. The fetch only kicks
-  // off once `focusVersion` bumps (after focus/set returns), so any version
-  // newer than what we've loaded means a refresh is in flight.
-  const [loadedVersion, setLoadedVersion] = useState(-1);
-  useEffect(() => {
-    // Don't refetch while a cohort commit is mid-flight (focusPending). The
-    // optimistic focusActive flip fires this effect BEFORE /api/focus/set has
-    // written the cohort into app_focus_set, so a cohort-body query would read
-    // an EMPTY cohort and land total:0 — flashing the rail 995 → 0 → real.
-    // focusPending clears right after the /set ack bumps focusVersion, so the
-    // fetch that actually runs reads the committed cohort; meanwhile the rail
-    // holds the prior numbers through the spinner (useGroupAnalytics keeps the
-    // last `data`), then reveals the real count on one frame.
-    if (focusPending) return;
-    let cancelled = false;
-    // With no cohort active, still carry any live attribute filters so the
-    // rail agrees with the filtered-but-no-cohort map (Issue 1 desync) —
-    // a cohort's analytics already reflect its own membership regardless of
-    // filters, so filters only need forwarding on the territory-default path.
-    fetch("/api/genie/group", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(focusActive ? { sessionId } : filterStrings(filters)),
-    })
-      .then((r) => r.json())
-      .then((d) => { if (!cancelled && !d.error) setData(d as GroupAnalytics); })
-      .catch((e) => { if (!cancelled) console.error("[focus/analytics]", e); })
-      .finally(() => { if (!cancelled) setLoadedVersion(focusVersion); });
-    return () => { cancelled = true; };
-  }, [sessionId, focusActive, focusVersion, focusPending, filters]);
-  // Loading spans BOTH phases of a cohort change: focus/set in flight
-  // (focusPending), then this re-query (focusVersion ahead of what we've loaded).
-  // Deriving it closes the one-frame gap at the hand-off where the spinner
-  // would otherwise flicker out.
-  const loading = focusPending || focusVersion !== loadedVersion;
-  return { data, loading };
-}
 
 export function ExplorerMap(props: {
   onJumpToSubject: (subject: InspectorSubject) => void;
@@ -464,23 +127,25 @@ export function ExplorerMap(props: {
   // — see App.tsx's is-hidden class). Drives a resize-on-return safety net;
   // see the ResizeObserver-in-onLoad effect below for why this is needed.
   visible?: boolean;
+  // A saved group to load, from the My Focus Groups page (ts makes a repeat
+  // request for the same group a new one).
+  loadGroup?: { group: SavedFocusGroup; ts: number } | null;
+  // A question to ask in Ask the Map, from a Documentation example (ts as above).
+  askRequest?: { question: string; ts: number } | null;
 }) {
   return <MapErrorBoundary><ExplorerMapInner {...props} /></MapErrorBoundary>;
 }
 
-// Compute an approximate initial bounding box from the INITIAL_VIEW camera so
-// the first warehouse request can be dispatched before the basemap style finishes
-// loading. At zoom 8, one screen is roughly 3°×2° depending on container size.
-// Using the padded viewport convention (VIEWPORT_PAD = 0.4) gives a generous
-// query area that covers the territory without being too large.
-// initialBoundsFromView imported from ./mapGeometry
-
-function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
+function ExplorerMapInner({ onJumpToSubject, focus, visible = true, loadGroup, askRequest }: {
   onJumpToSubject: (subject: InspectorSubject) => void;
   focus?: MapFocusRequest | null;
   visible?: boolean;
+  loadGroup?: { group: SavedFocusGroup; ts: number } | null;
+  askRequest?: { question: string; ts: number } | null;
 }) {
   const mapRef = useRef<MapRef | null>(null);
+  const unregisterCaptureRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => unregisterCaptureRef.current?.(), []);
   // `zoom` settles on move-end and gates data fetches; `liveZoom` tracks the
   // gesture in real time and drives only the dot cross-fade opacity (cheap —
   // a layer-level uniform, no attribute recompute). The density cloud's fade
@@ -488,7 +153,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   const [zoom, setZoom] = useState(INITIAL_VIEW.zoom);
   const [liveZoom, setLiveZoom] = useState(INITIAL_VIEW.zoom);
   // Seeded from the known INITIAL_VIEW camera so the first warehouse request
-  // dispatches immediately — basemap style load no longer gates the query.
+  // dispatches immediately — the basemap style load does not gate the query.
   // onLoad (and onMoveEnd) update bounds with the real MapLibre bbox once ready.
   const [bounds, setBounds] = useState<Bounds>(() => initialBoundsFromView());
   const [layerId, setLayerId] = useState<string>("complaints_per_1k");
@@ -497,7 +162,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   const [complaintTheme, setComplaintTheme] = useState<string>("");
   const [programId, setProgramId] = useState<string | null>(null);
   // Hex-density slider: an ABSOLUTE H3 resolution (5–9) the user pins, or null
-  // to follow the per-zoom auto resolution. Absolute (vs. the old ±offset) so
+  // to follow the per-zoom auto resolution. Absolute, so
   // every slider position maps to a distinct level — no clamping dead zone at
   // the extremes where auto was already near 5/9.
   const [hexResOverride, setHexResOverride] = useState<number | null>(null);
@@ -547,6 +212,8 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // several classes in a row) are batched into one request rather than one per
   // click. Map navigation (bounds/resolution) changes remain immediate.
   const debouncedFilters = useDebounce(filters, 200);
+  const debouncedFiltersRef = useRef(debouncedFilters);
+  debouncedFiltersRef.current = debouncedFilters;
   const [focusPanelOpen, setFocusPanelOpen] = useState(false);
   const nActiveFilters = activeFilterCount(filters);
   // Human-readable listing of which dimensions are constrained, for the
@@ -570,230 +237,66 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // Whether the user dismissed the grain-spread note for the current session.
   const [spreadNoteDismissed, setSpreadNoteDismissed] = useState(false);
 
-  // "Ask the map" — a conversational Genie chat scoped to the visible area
-  // (+ filters). Each turn is a question and its answer: a text narrative, a
-  // result table, and/or a matched customer set rendered as dots.
-  const [askInput, setAskInput] = useState("");
-  const [asking, setAsking] = useState(false);
-  const [askElapsed, setAskElapsed] = useState(0);
-  const [genieConversationId, setGenieConversationId] = useState<string | null>(null);
-  const [genieTurns, setGenieTurns] = useState<GenieTurn[]>([]);
-  // Open by default so "Ask the map" is visible (and obviously a chat) on first
-  // load, not hidden behind a collapsed header.
-  const [chatOpen, setChatOpen] = useState(true);
-  const chatBodyRef = useRef<HTMLDivElement | null>(null);
+  const { setMapLayer, basemap, shownLayer, mapStyle } = useBasemapLayer();
 
-  // ── Focus set (cohort) ────────────────────────────────────────────────────
-  // A persistent, server-side customer cohort for this browser session. It
-  // highlights/dims dots, scopes "Ask the map", and survives pan/zoom. The
-  // session key is a stable per-load id (NOT the Genie conversationId — the
-  // cohort must exist before the first Genie turn). customer_id is a 19-digit
-  // BIGINT (lossy as a JS number), so cohorts are always defined server-side:
-  // by the Genie SQL (auto-promote) or by exact account_number strings
-  // (box/lasso) — never by ids round-tripped through the client.
-  const sessionIdRef = useRef<string>(
-    (typeof crypto !== "undefined" && "randomUUID" in crypto)
-      ? crypto.randomUUID()
-      : `s-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-  );
-  const sessionId = sessionIdRef.current;
-  const [focusSummary, setFocusSummary] = useState<FocusSummary | null>(null);
-  // Which focusVersion the current focusSummary was fetched for. The focus panel
-  // count and frameCohort only use focusSummary when this matches focusVersion,
-  // so an arriving authoritative summary for an already-superseded version is
-  // dropped. -1 = no authoritative summary yet for the current version.
-  const [summaryVersion, setSummaryVersion] = useState(-1);
-  // One-level undo: the inputs that fully reproduce the last committed cohort,
-  // so clearFocus can offer a "Focus cleared · Undo" toast.
-  const currentFocusRef = useRef<FocusSnapshot | null>(null);
-  const [undoSnapshot, setUndoSnapshot] = useState<FocusSnapshot | null>(null);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // A short human label for how the current focus group was defined (hex / drawn
-  // / attributes / words). Shown as the rail header eyebrow. null = territory.
-  const [focusLabel, setFocusLabel] = useState<string | null>(null);
-  // Bumped whenever the cohort changes, so the points layer re-fetches its
-  // server-computed `in_focus` flags. Bumped on the /set ack (not after
-  // computeSummary) so the map/cells/points re-fetches fire immediately, without
-  // waiting for the summary query.
-  const [focusVersion, setFocusVersion] = useState(0);
-  const focusVersionRef = useRef(0);
-  // True from the instant a cohort change is REQUESTED (box drawn, hex clicked,
-  // filters applied) until its /api/focus/set round-trip resolves. The rail keys
-  // its loading state off this so the spinner shows immediately — `focusVersion`
-  // only bumps after the set ack, which is after the write lands.
-  const [focusPending, setFocusPending] = useState(false);
-  const focusActive = !!focusSummary?.active;
-  // Stable ref to the territory totals from the last authoritative summary.
-  // Read inside writeFocus to avoid a stale focusSummary closure.
-  const territoryRef = useRef({ locations: 0, customers: 0 });
+  // ── The browser territory. Once it has
+  // loaded, the layers come from the territory worker instead of the warehouse
+  // routes (until then, or above the territory cap, they stay on the routes).
+  // A committed cohort is a mask in the worker, computed from the
+  // same definer /api/focus/set gets, so the map redraws at once while the
+  // write runs; the rail still waits for the write. Program cells and the
+  // live layer ignore the cohort.
+  const { status: territoryStatus, client: territoryClient } = useTerritory();
+  const complaintThemeRef = useRef("");
+  const lastFocusPolyRef = useRef<[number, number][] | null>(null);
+  const {
+    sessionId,
+    focusSummary,
+    summaryVersion,
+    currentFocusRef,
+    undoSnapshot,
+    focusLabel,
+    focusVersion,
+    focusPending,
+    focusActive,
+    lastCohortRef,
+    localCohortId,
+    territoryMap,
+    serverMapAllowed,
+    cohortTag,
+    focusNote,
+    setFocusNote,
+    writeFocus,
+    clearFocus,
+    restoreFocus,
+  } = useFocusSet({ territoryClient, selectionPoly, setSelectionPoly, setSelectedCell, debouncedFiltersRef, complaintThemeRef, lastFocusPolyRef });
   // Group analytics for the cohort — one source of truth for the headline count,
   // shared by the top context bar and the right-rail panel so both reveal it
   // together (see useGroupAnalytics).
-  const { data: groupData, loading: groupLoading } = useGroupAnalytics(
+  const { data: groupData, loading: groupLoading, current: groupDataCurrent } = useGroupAnalytics(
     sessionId, focusActive, focusVersion, focusPending, filters,
+    layerId === "complaints_per_1k" ? complaintTheme : "",
   );
-  // Define (replace) this session's cohort from a Genie SQL string, attribute
-  // filters, a clicked hex, or an exact set of account_numbers. Stores the
-  // returned summary and a label describing how it was chosen.
-  const writeFocus = useCallback(
-    async (
-      def: FocusDef,
-      label: string,
-      // Optional client-side approximate count (premises). When provided, a
-      // provisional focusSummary is set immediately so focusActive becomes true
-      // and the map/cells/points re-fetches fire before /set even returns.
-      // The authoritative summary (from /api/focus/summary) replaces it later.
-      provisionalLocations?: number,
-    ) => {
-      // Snapshot this cohort for one-level undo. selectedCell is derived
-      // from def.hex (caller already knows it); selectionPoly is read from
-      // closure — in the hexes/box path this effect runs after render so it's
-      // current; in the hex-click path selectionPoly is already null (the caller
-      // clears it synchronously before calling writeFocus, but since state
-      // updates are batched we can't read the new value here — we use null
-      // directly for hex clicks because def.hex is present).
-      currentFocusRef.current = {
-        def,
-        label,
-        provisional: provisionalLocations,
-        selectedCell: def.hex?.cellId ?? null,
-        selectionPoly: def.hex ? null : selectionPoly,
-      };
-      // Invalidate any pending undo toast — a new cohort supersedes it.
-      setUndoSnapshot(null);
-      if (undoTimerRef.current) { clearTimeout(undoTimerRef.current); undoTimerRef.current = null; }
-
-      setFocusLabel(label);
-      setFocusPending(true);
-
-      // For client-known selections (box/lasso over dots, hex click), make
-      // focusActive true immediately so the map starts recoloring without waiting
-      // for the /set round-trip. The provisional summary has no extent (can't
-      // frame yet); summaryVersion stays behind focusVersion until the
-      // authoritative summary lands, so the focus panel count stays provisional.
-      if (provisionalLocations !== undefined) {
-        setFocusSummary({
-          active: true,
-          cohortLocations: provisionalLocations,
-          cohortCustomers: provisionalLocations,
-          territoryLocations: territoryRef.current.locations,
-          territoryCustomers: territoryRef.current.customers,
-          extent: null,
-          grain: null,
-          subjectKey: null,
-        });
-      }
-
-      try {
-        const resp = await fetch("/api/focus/set", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionId, ...def }),
-        });
-        const data = await resp.json();
-        if (!resp.ok || data.error) throw new Error(data.error || `Request failed (${resp.status})`);
-
-        // Bump focusVersion on the write ack (not after computeSummary), so
-        // map/cells/points re-fetches fire immediately. The summary is fetched
-        // in parallel below.
-        focusVersionRef.current += 1;
-        const captured = focusVersionRef.current;
-        setFocusVersion(captured);
-        // Set focusActive for non-optimistic paths (sql/filters cohorts) where
-        // we don't have a provisional summary yet.
-        if (provisionalLocations === undefined) {
-          setFocusSummary({ active: true, cohortLocations: 0, cohortCustomers: 0,
-            territoryLocations: territoryRef.current.locations,
-            territoryCustomers: territoryRef.current.customers,
-            extent: null, grain: null, subjectKey: null });
-        }
-        setFocusPending(false);
-
-        // Fetch authoritative summary in parallel with the map re-fetches that
-        // the focusVersion bump just kicked off.
-        fetch(`/api/focus/summary?sessionId=${encodeURIComponent(sessionId)}`)
-          .then((r) => r.json())
-          .then((s: FocusSummary & { error?: string }) => {
-            // Drop if a newer selection already superseded this one.
-            if (focusVersionRef.current !== captured) return;
-            if (!s.error) {
-              territoryRef.current = { locations: s.territoryLocations, customers: s.territoryCustomers };
-              // Reflect the authoritative summary even when it's empty
-              // (active:false → the cohort resolved to zero members, so we fall
-              // back to territory) rather than leaving a stale provisional count.
-              setFocusSummary(s);
-            }
-            // ALWAYS advance summaryVersion — even for an empty cohort or a
-            // summary error. The hex-tier reveal gate (cohortRevealReady) keys on
-            // summaryVersion === focusVersion; if we skipped it for an empty/failed
-            // summary the choropleth would stay blanked and "Updating…" would spin
-            // forever (the "0 premises then stuck" bug).
-            setSummaryVersion(captured);
-          })
-          .catch((e) => {
-            console.error("[focus/summary]", e instanceof Error ? e.message : e);
-            // Don't strand the reveal gate if the summary fetch itself fails.
-            if (focusVersionRef.current === captured) setSummaryVersion(captured);
-          });
-      } catch (e) {
-        console.error("[focus/set]", e instanceof Error ? e.message : e);
-        setFocusPending(false);
-      }
-    },
-    // selectionPoly is included so the hexes/box snapshot captures the correct
-    // poly at the time the box-commit useEffect runs (after render).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sessionId, selectionPoly],
-  );
-
-  const clearFocus = useCallback(async () => {
-    // Stash the current cohort before wiping it so the undo toast can replay it.
-    if (currentFocusRef.current) {
-      const snap = currentFocusRef.current;
-      setUndoSnapshot(snap);
-      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = setTimeout(() => {
-        setUndoSnapshot(null);
-        undoTimerRef.current = null;
-      }, 7000);
-    }
-    currentFocusRef.current = null;
-    setFocusPending(true);
-    setFocusSummary(null);
-    setFocusLabel(null);
-    focusVersionRef.current += 1;
-    setFocusVersion(focusVersionRef.current);
-    setSummaryVersion(-1);
-    try {
-      await fetch("/api/focus/clear", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId }),
-      });
-    } catch (e) {
-      console.error("[focus/clear]", e instanceof Error ? e.message : e);
-    } finally {
-      setFocusPending(false);
-    }
-  }, [sessionId]);
-
-  // One-level undo: replay the snapshot captured at the last writeFocus call.
-  const restoreFocus = useCallback(() => {
-    const s = undoSnapshot;
-    if (!s) return;
-    if (undoTimerRef.current) { clearTimeout(undoTimerRef.current); undoTimerRef.current = null; }
-    setUndoSnapshot(null);
-    setSelectionPoly(s.selectionPoly);
-    setSelectedCell(s.selectedCell);
-    writeFocus(s.def, s.label, s.provisional);
-  }, [undoSnapshot, writeFocus]);
 
   // Turn the current attribute filters into the focus cohort (territory-wide,
   // resolved server-side from the same predicate the map uses).
   const applyFiltersAsFocus = useCallback(() => {
     const n = activeFilterCount(filters);
-    writeFocus({ filters: filterStrings(filters) }, `${n} attribute${n === 1 ? "" : "s"}`);
+    writeFocus({ filters: filterStrings(filters) }, `${n} attribute${n === 1 ? "" : "s"}`, undefined,
+      { kind: "filters", filters: territoryFilters(filters) });
   }, [writeFocus, filters]);
+
+  // ── Saved focus groups. A group is the definer that built its cohort,
+  // run again on load (so its members are the current ones); a drawn area is
+  // its outline, drawn again over the current territory's dots.
+  const { savedStateAvailable, focusGroups, activeLoadedGroup, groupNote, loadFocusGroup, savingGroup, setSavingGroupAt, setSavingGroup, currentSaveable, canSaveGroup, saveCurrentGroup, saveCurrentGroupAs } = useSavedFocusGroups({
+    territoryClient, writeFocus, currentFocusRef, lastFocusPolyRef, focusActive, focusPending, focusVersion, summaryVersion, focusLabel, focusSummary, groupData, groupDataCurrent, setDrillSubject, setSelectionPoly, setDrawPts, setSelectedCell, setFocusPanelOpen, loadGroup,
+  });
+
+  // Ask the Map. A customer-set answer supersedes a single drilled subject or hex.
+  const onCustomerSet = useCallback(() => { setDrillSubject(null); setSelectedCell(null); }, []);
+  const { askInput, setAskInput, asking, askElapsed, genieTurns, chatOpen, setChatOpen, chatBodyRef, submitAsk, resetGenie } =
+    useAskTheMap({ focusActive, sessionId, writeFocus, onCustomerSet, askRequest });
 
   // The most recent turn that matched a customer set drives the map dots + KPI
   // scope; analytical turns leave any prior dots in place.
@@ -821,6 +324,8 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // The theme filter only applies while the Complaint-volume layer (and its
   // Theme dropdown) is showing, so switching layers never leaves a hidden filter.
   const effectiveComplaintTheme = layerId === "complaints_per_1k" ? complaintTheme : "";
+  // Read when a drawn area is committed (the dots it was drawn over).
+  complaintThemeRef.current = effectiveComplaintTheme;
   // Hex density: when the user hasn't pinned a level, follow the per-zoom auto
   // resolution (the choropleth stays auto-granular as you zoom). Once they move
   // the slider, `hexResOverride` pins an absolute level so every slider position
@@ -830,9 +335,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // Auto/Dots/Hexes — pins the representation at any zoom instead of the
   // automatic cross-fade. Genie answers and the live-outage layer own their
   // own rendering (buildGenieLayers/buildLiveLayers, and their own hex
-  // choropleth), so the toggle is locked to "auto" while either is active —
-  // pinning a mode there wouldn't do anything since those paths never
-  // consult it, and it should read as "off" rather than silently no-op.
+  // choropleth), so the toggle is locked to "auto" while either is active.
   const [renderMode, setRenderMode] = useState<"auto" | "dots" | "hex">("auto");
   const renderModeLocked = genieActive || !!layer.isLiveOutage;
   const effectiveRenderMode = renderModeLocked ? "auto" : renderMode;
@@ -841,6 +344,14 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // default. Promoted to the Explorer header so the user declares intent
   // up-front rather than discovering it mid-drill.
   const [grain, setGrain] = useState<Grain>("premise");
+  // What the map shows, for a feedback submission's app_context.
+  useFeedbackContext("map", {
+    grain, layer: layerId, complaint_theme: complaintTheme || null, program: programId, render_mode: renderMode,
+    // Sets don't survive JSON; send sorted arrays.
+    filters: Object.fromEntries(Object.entries(filters).map(([k, v]) => [k, [...(v as Set<string>)].sort()])),
+    selected_cell: selectedCell, drill: drillSubject, focus: focusLabel,
+    camera: { zoom, bounds },
+  });
   // Remembers the grain active before a snap-to-customer, so returning to a
   // premise-capable layer can restore it. null = no pending restore.
   const preSnapGrainRef = useRef<'premise' | 'customer' | null>(null);
@@ -868,7 +379,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   const hexLineOpacity = effectiveRenderMode === "dots" ? 0 : effectiveRenderMode === "hex" ? HEX_LINE_OPACITY_PINNED : HEX_LINE_OPACITY;
 
   // ── Programs list (for the layer's program picker)
-  const programs = useC360Query<ProgramRow>("programs_list", {});
+  const programs = usePrograms<ProgramRow>();
 
   // Default to a program when switching to a program layer.
   useEffect(() => {
@@ -912,7 +423,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   const territoryBounds = useMemo<Bounds | null>(() => {
     const r = rows(territoryQuery.data)[0];
     if (!r) return null;
-    return { south: num(r.min_lat), north: num(r.max_lat), west: num(r.min_lon), east: num(r.max_lon) };
+    return { south: numOrZero(r.min_lat), north: numOrZero(r.max_lat), west: numOrZero(r.min_lon), east: numOrZero(r.max_lon) };
   }, [territoryQuery.data]);
 
   // ── Individual customer points — only fetched in "points" mode at the
@@ -943,10 +454,36 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // truncate to it — drives the "Showing X of Y" honesty pill below.
   const [pointsTotal, setPointsTotal] = useState(0);
   const [pointsSampled, setPointsSampled] = useState(false);
+  // The selected program, for the dots' adoption flags and the program cells.
+  const programRef = useMemo(() => {
+    if (!layer.needsProgram || !programId) return undefined;
+    // Eligibility needs the program's segment: wait for its reference row.
+    const p = rows(programs.data).find((x) => x.program_id === programId);
+    return p ? { program_id: programId, customer_segment: p.customer_segment ?? null } : undefined;
+  }, [layer.needsProgram, programId, programs.data]);
+  // Every in-view premise from the territory: no cap, no sampling.
+  useTerritoryQuery<DotSet>({
+    client: territoryClient,
+    active: pointsActive && territoryMap,
+    channel: "dots",
+    kind: "dots",
+    setError: setPointsError,
+    // The cohort's mask only sets each dot's in_focus flag (dims the rest).
+    request: () => ({
+      query: { bounds: bounds!, resolution: 9, filters: territoryFilters(debouncedFilters), complaintTheme: effectiveComplaintTheme || undefined, cohort: localCohortId ?? undefined },
+      program: programRef,
+    }),
+    onData: (d) => {
+      setPointsCache({ dots: d, cohort: localCohortId !== null ? `L${localCohortId}` : "" });
+      setPointsTotal(d.n);
+      setPointsSampled(false);
+    },
+    deps: [pointsActive, territoryMap, localCohortId, bounds, debouncedFilters, programRef, effectiveComplaintTheme],
+  });
   useViewportFetch<PointRow>({
     route: "/api/genie/points",
     tag: "points",
-    active: pointsActive,
+    active: pointsActive && serverMapAllowed,
     responseKey: "customers",
     setLoading: setPointsLoading,
     setError: setPointsError,
@@ -964,8 +501,8 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
       };
     },
     onData: (rows) => setPointsCache({
-      rows,
-      focusVersion: focusActive ? focusVersion : -1,
+      dots: pointDots(rows, { program: layer.needsProgram && programId ? programId : null, cohort: focusActive }),
+      cohort: focusActive ? `S${focusVersion}` : "",
     }),
     onMeta: (data) => {
       setPointsTotal(typeof data.total === "number" ? data.total : 0);
@@ -977,7 +514,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     // fetch against an unwritten focus set (empty/stale in_focus). focusVersion
     // bumps only on the /set ack, so it's the correct sole cohort-change trigger
     // for both commit and clear — keep focusActive out of this list.
-    deps: [pointsActive, wantUniformSample, bounds, debouncedFilters, layer.needsProgram, programId, effectiveComplaintTheme, sessionId, focusVersion],
+    deps: [pointsActive, serverMapAllowed, wantUniformSample, bounds, debouncedFilters, layer.needsProgram, programId, effectiveComplaintTheme, sessionId, focusVersion],
   });
 
   // Hold the last successful query result so cells stay rendered while
@@ -987,28 +524,32 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // current `resolution` may have advanced since (the user kept
   // scrolling), and we want drill clicks to use the cell's true
   // resolution, not the latest.
-  // focusVersion the rows were fetched under; -1 = territory (no cohort). Lets
+  // `cohort`: the cohortTag the rows were computed for ("" = no cohort). Lets
   // us tell "cells on screen reflect the active cohort" from "cohort just
   // changed, still showing the previous fetch's rows" (see cohortCellsReady).
-  type BaseCache = { rows: CellRow[]; resolution: number; focusVersion: number };
+  type BaseCache = { rows: CellRow[]; resolution: number; cohort: string };
   type ProgramCache = { rows: ProgramCellRow[]; resolution: number; programId: string | null };
 
-  const [baseCache, setBaseCache] = useState<BaseCache>({ rows: [], resolution, focusVersion: -1 });
+  const [baseCache, setBaseCache] = useState<BaseCache>({ rows: [], resolution, cohort: "" });
   const [programCache, setProgramCache] = useState<ProgramCache>({ rows: [], resolution, programId: null });
-  // focusVersion the rows were fetched under; -1 = territory (no cohort) —
-  // same "hold the last good frame" pattern as BaseCache, so per-dot
+  // The cohortTag the dots were computed for — same "hold the last good
+  // frame" pattern as BaseCache, so per-dot
   // `in_focus` dimming doesn't apply until rows carrying it actually land
   // (see cohortPointsReady below).
-  type PointsCache = { rows: PointRow[]; focusVersion: number };
-  const [pointsCache, setPointsCache] = useState<PointsCache>({ rows: [], focusVersion: -1 });
+  // The dots on screen as one binary bundle (map/dots.ts), from the territory
+  // or from /api/genie/points.
+  type PointsCache = { dots: DotSet; cohort: string };
+  const [pointsCache, setPointsCache] = useState<PointsCache>({ dots: EMPTY_DOTS, cohort: "" });
   // Latest points, readable from stable callbacks (pivotSubject) without
-  // widening their dep arrays — used to resolve a pivot target's coords when
-  // the caller didn't supply them.
+  // widening their dep arrays. Resolves a pivot target's coords when the caller
+  // didn't supply them.
   const pointsCacheRef = useRef(pointsCache);
   pointsCacheRef.current = pointsCache;
+  const territoryClientRef = useRef(territoryClient);
+  territoryClientRef.current = territoryClient;
   type ActiveCellCache = { rows: ActiveOutageCellRow[]; resolution: number };
   const [activeCellCache, setActiveCellCache] = useState<ActiveCellCache>({ rows: [], resolution });
-  const [activeOutagePointsCache, setActiveOutagePointsCache] = useState<ActiveOutagePointRow[]>([]);
+  const [activeOutagePointsCache, setActiveOutagePointsCache] = useState<(ActiveOutagePointRow | TerritoryOutagePoint)[]>([]);
 
   // The drilled customer's customer_id, resolved from the anchor. When the
   // anchor was set from a map-dot click it's already known; when it came from a
@@ -1020,9 +561,45 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     if (drillSubject?.kind !== "customer") return null;
     if (drillAnchor?.customerId) return drillAnchor.customerId;
     const acct = drillAnchor?.accountNumber ?? drillSubject.accountNumber;
-    const hit = pointsCache.rows.find((p) => p.account_number === acct);
+    const hit = pointsCache.dots.points?.find((p) => p.account_number === acct);
     return hit?.customer_id ?? null;
-  }, [drillSubject, drillAnchor, pointsCache.rows]);
+  }, [drillSubject, drillAnchor, pointsCache.dots]);
+
+  // The drilled subject's territory rows, for territory dots (which carry no
+  // string keys): the premise's row, or every row of the customer (customer_id
+  // spans its per-site accounts; resolved from the account when the drill
+  // came from a list). null until resolved, or without a territory.
+  // account_number → customer_id, learned from territory dot clicks, so a
+  // customer drill from a dot needs one /find, not three round trips.
+  const knownCustomerRef = useRef(new globalThis.Map<string, string>());
+  // What the drill lights, as one key: the effect re-resolves (and the halo
+  // blanks) only when this changes, not on every anchor update.
+  const drillKey = useMemo<string | null>(() => {
+    if (!drillSubject || drillSubject.kind === "owner") return null;
+    if (drillSubject.kind === "premise") return `premise_number:${drillSubject.premiseNumber}`;
+    const acct = drillAnchor?.accountNumber ?? drillSubject.accountNumber;
+    const cid = drillAnchor?.customerId ?? knownCustomerRef.current.get(acct);
+    return cid ? `customer_id:${cid}` : `account_number:${acct}`;
+  }, [drillSubject, drillAnchor?.accountNumber, drillAnchor?.customerId]);
+  const [drillRows, setDrillRows] = useState<{ version: string; key: string; rows: Set<number> } | null>(null);
+  useEffect(() => {
+    const c = territoryClient;
+    if (!c || !drillKey) { setDrillRows(null); return; }
+    let cancelled = false;
+    const i = drillKey.indexOf(":");
+    const kind = drillKey.slice(0, i), value = drillKey.slice(i + 1);
+    (async () => {
+      let rows: number[];
+      if (kind === "account_number") {
+        // The customer behind the account, then every premise of it.
+        const own = await c.find("account_number", value);
+        const cid = own.length ? (await c.keys([own[0]])).customer_id[0] : null;
+        rows = cid ? await c.find("customer_id", cid) : own;
+      } else rows = await c.find(kind as "premise_number" | "customer_id", value);
+      if (!cancelled) setDrillRows({ version: c.version, key: drillKey, rows: new Set(rows) });
+    })().catch((e) => console.error("[territory] drill rows", e));
+    return () => { cancelled = true; };
+  }, [territoryClient, drillKey]);
 
   // True when `d` (a map point carrying account_number + premise_number) is
   // the drilled subject, whichever kind it is — the single place the
@@ -1040,6 +617,19 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     if (drillCustomerId && d.customer_id) return d.customer_id === drillCustomerId;
     return d.account_number === drillSubject.accountNumber;
   }, [drillSubject, drillCustomerId]);
+  // Whether the drill's dots are known for this DotSet: always for /points
+  // rows (matched by key), and for territory dots once /find has answered
+  // for this drill and build. Until then (or if it fails) nothing is dimmed.
+  const drillReady = useCallback((d: DotSet): boolean =>
+    !!d.points || (!!drillRows && drillRows.key === drillKey && drillRows.version === d.version),
+  [drillRows, drillKey]);
+  // isDrillMatch for dot k of a DotSet: by row for territory dots, by key for
+  // /points rows.
+  const isDrillDot = useCallback((d: DotSet, k: number): boolean => {
+    if (!drillSubject) return false;
+    if (d.points) return isDrillMatch(d.points[k]);
+    return !!d.rows && drillRows?.version === d.version && drillRows.key === drillKey && drillRows.rows.has(d.rows[k]);
+  }, [drillSubject, isDrillMatch, drillRows, drillKey]);
 
   // Grain toggle re-scopes an OPEN drill (user expectation: flip to Customer →
   // the whole customer lights up and the rail switches to the customer card;
@@ -1084,13 +674,26 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
       if (m) {
         let lat: number | null | undefined = s.lat;
         let lon: number | null | undefined = s.lon;
+        const fly = (la: number | null | undefined, lo: number | null | undefined) => {
+          if (la != null && lo != null && Number.isFinite(la) && Number.isFinite(lo)) {
+            m.flyTo({ center: [lo, la], zoom: Math.max(m.getZoom(), 13.5), duration: 900 });
+          }
+        };
         if (lat == null || lon == null) {
-          const hit = pointsCacheRef.current.rows.find((p) => p.premise_number === s.premiseNumber);
-          if (hit) { lat = num(hit.latitude); lon = num(hit.longitude); }
+          const hit = pointsCacheRef.current.dots.points?.find((p) => p.premise_number === s.premiseNumber);
+          if (hit) { lat = numOrZero(hit.latitude); lon = numOrZero(hit.longitude); }
         }
-        if (lat != null && lon != null && Number.isFinite(lat) && Number.isFinite(lon)) {
-          m.flyTo({ center: [lon, lat], zoom: Math.max(m.getZoom(), 13.5), duration: 900 });
-        }
+        const c = territoryClientRef.current;
+        if ((lat == null || lon == null) && c) {
+          // A territory has every premise: look the premise's row up, then its position.
+          c.find("premise_number", s.premiseNumber)
+            .then(async (rws) => {
+              if (!rws.length) return;
+              const o = await c.query<Float64Array>("positions", "positions", { bounds: { south: 0, north: 0, west: 0, east: 0 }, resolution: 9 }, { rows: [rws[0]] });
+              if (!o.superseded) fly(o.result[1], o.result[0]);
+            })
+            .catch((e) => console.error("[territory] pivot position", e));
+        } else fly(lat, lon);
       }
     } else if (s.kind === "customer") {
       setDrillAnchor((a) => ({ accountNumber: s.accountNumber, premiseNumber: a?.premiseNumber ?? null, customerId: a?.customerId ?? null }));
@@ -1104,15 +707,17 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // cohort — false during the round-trip after a cohort change, when the
   // GeoJSON is still the previous (territory) cell set. Cohort-only visuals
   // (outline/dim) must wait for this, or they flash across the stale cells.
+  // A territory mask is ready as soon as its cells are; the warehouse join
+  // only once the write has landed.
   const cohortCellsReady =
-    focusActive && !focusPending && baseCache.focusVersion === focusVersion;
+    focusActive && (localCohortId !== null || !focusPending) && baseCache.cohort === cohortTag;
 
   // Same guard for the dots layer: true once the on-screen points were
   // fetched for the current cohort (carry a real `in_focus` flag). Until
   // then, per-dot cohort dimming must not apply — see the `lit` computation
   // in the customer-dots layer below.
   const cohortPointsReady =
-    focusActive && !focusPending && pointsCache.focusVersion === focusVersion;
+    focusActive && (localCohortId !== null || !focusPending) && pointsCache.cohort === cohortTag;
 
   // All-ready barrier: the authoritative count and extent (shown in the focus
   // panel) are only revealed once BOTH the map layers AND the summary have
@@ -1126,7 +731,8 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // (pointsActive is false when zoomed out), so cohortPointsReady is always false
   // and cohortReady never fires. Use this instead to gate the blank-then-reveal.
   // True once BOTH the cohort-scoped cells AND the authoritative summary have landed.
-  const cohortRevealReady = cohortCellsReady && summaryVersion === focusVersion;
+  // A territory mask doesn't wait for the summary: the map updates at once.
+  const cohortRevealReady = cohortCellsReady && (localCohortId !== null || summaryVersion === focusVersion);
   // While a cohort is active but cells+summary haven't revealed yet, blank the
   // choropleth so the old territory hexes vanish immediately on commit. The
   // cells-selected outline (driven by selectedCell on the same source) still
@@ -1153,16 +759,29 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // the base cells aren't rendered there — `active` is false and we skip it.
   // `resolution` is snapshotted at dispatch (see useViewportFetch) so drill
   // clicks use the grid actually on screen, not the latest as you keep scrolling.
+  // From the territory with no cohort or the cohort's mask (see territoryMap).
+  useTerritoryQuery<{ cells: CellRow[] }>({
+    client: territoryClient,
+    active: !!bounds && !layer.isLiveOutage && territoryMap,
+    channel: "cells",
+    kind: "cells",
+    setError: setBaseCellsError,
+    request: () => ({
+      query: { bounds: bounds!, resolution, filters: territoryFilters(debouncedFilters), complaintTheme: effectiveComplaintTheme || undefined, grain: territoryGrain(grain), cohort: localCohortId ?? undefined },
+    }),
+    onData: (r) => setBaseCache({ rows: r.cells, resolution, cohort: localCohortId !== null ? `L${localCohortId}` : "" }),
+    deps: [bounds, resolution, debouncedFilters, effectiveComplaintTheme, layer.isLiveOutage, territoryMap, localCohortId, cellsRetrySeq, grain],
+  });
   useViewportFetch<CellRow>({
     route: "/api/genie/cells",
     tag: "cells",
-    active: !!bounds && !layer.isLiveOutage,
+    active: !!bounds && !layer.isLiveOutage && serverMapAllowed,
     responseKey: "cells",
     setLoading: setBaseCellsLoading,
     setError: setBaseCellsError,
     // Scope the choropleth to the cohort when a focus group is active, so
     // the cells recolor to cohort-only aggregates the instant the cohort
-    // changes — no pan/zoom (or the click that used to clear the focus)
+    // changes — no pan/zoom (or a click that clears the focus)
     // required. Cells with no cohort members fall through the existing
     // low-n gray guard (MIN_CUSTOMERS_FOR_COLOR) and go transparent.
     body: () => ({
@@ -1173,7 +792,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     onData: (rows) => setBaseCache({
       rows,
       resolution,
-      focusVersion: focusActive ? focusVersion : -1,
+      cohort: focusActive ? `S${focusVersion}` : "",
     }),
     // focusActive intentionally omitted (read at dispatch via the body's
     // `sessionId: focusActive ? …`). It flips true OPTIMISTICALLY in writeFocus
@@ -1182,47 +801,80 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     // map…" flash (visible over dots too, since that cue isn't dots-gated) and a
     // blank-hex gap. focusVersion bumps only on the /set ack, so it alone drives
     // both the commit and clear refetches at the right time.
-    deps: [bounds, resolution, debouncedFilters, effectiveComplaintTheme, layer.isLiveOutage, sessionId, focusVersion, cellsRetrySeq, grain],
+    deps: [bounds, resolution, debouncedFilters, effectiveComplaintTheme, layer.isLiveOutage, serverMapAllowed, sessionId, focusVersion, cellsRetrySeq, grain],
   });
 
   // Program-layer cells, same cap-free path. Only fires when a program layer
   // is active with a selected program.
   // resolution + programId snapshotted at dispatch (see useViewportFetch), so
   // the cache records the grid/program the rows were actually computed for.
+  // Program cells ignore the cohort, so they come from the territory whenever it's loaded.
+  useTerritoryQuery<ProgramCellRow[]>({
+    client: territoryClient,
+    active: !!programCellsActive && !!programRef,
+    channel: "program-cells",
+    kind: "programCells",
+    request: () => ({ query: { bounds: bounds!, resolution, filters: territoryFilters(debouncedFilters), grain: territoryGrain(grain) }, program: programRef }),
+    onData: (r) => setProgramCache({ rows: r, resolution, programId }),
+    deps: [programCellsActive, bounds, programRef, resolution, debouncedFilters, grain],
+  });
   useViewportFetch<ProgramCellRow>({
     route: "/api/genie/program-cells",
     tag: "program-cells",
-    active: !!programCellsActive,
+    active: !!programCellsActive && !territoryClient,
     responseKey: "cells",
     setLoading: setProgramCellsLoading,
     body: () => ({ program_id: programId, resolution, ...bounds, ...filterStrings(debouncedFilters), grain }),
     onData: (rows) => setProgramCache({ rows, resolution, programId }),
-    deps: [programCellsActive, bounds, programId, resolution, debouncedFilters, grain],
+    deps: [programCellsActive, !territoryClient, bounds, programId, resolution, debouncedFilters, grain],
   });
 
   // Active-outage "% currently out" cells, warehouse-direct. Only while the
   // live layer is active.
+  // The live layer ignores filters and the cohort: from the territory whenever it's loaded.
+  useTerritoryQuery<ActiveOutageCellRow[]>({
+    client: territoryClient,
+    active: liveActive,
+    channel: "active-outage-cells",
+    kind: "activeOutageCells",
+    request: () => ({ query: { bounds: bounds!, resolution } }),
+    onData: (r) => setActiveCellCache({ rows: r, resolution }),
+    deps: [liveActive, bounds, resolution],
+  });
   useViewportFetch<ActiveOutageCellRow>({
     route: "/api/genie/active-outage-cells",
     tag: "active-outage-cells",
-    active: liveActive,
+    active: liveActive && !territoryClient,
     responseKey: "cells",
     setLoading: setActiveCellsLoading,
     body: () => ({ resolution, ...bounds }),
     onData: (rows) => setActiveCellCache({ rows, resolution }),
-    deps: [liveActive, bounds, resolution],
+    deps: [liveActive, !territoryClient, bounds, resolution],
   });
 
   // Currently-out customer dots for the viewport (live layer, dots tier).
+  useTerritoryQuery<TerritoryOutagePoint[]>({
+    client: territoryClient,
+    active: liveActive && zoom >= POINTS_FETCH_ZOOM,
+    channel: "active-outage-points",
+    kind: "outagePoints",
+    request: () => ({ query: { bounds: bounds!, resolution } }),
+    onData: (r) => setActiveOutagePointsCache(r),
+    deps: [liveActive, bounds, zoom],
+  });
   useViewportFetch<ActiveOutagePointRow>({
     route: "/api/genie/active-outage-points",
     tag: "active-outage-points",
-    active: liveActive && zoom >= POINTS_FETCH_ZOOM,
+    active: liveActive && zoom >= POINTS_FETCH_ZOOM && !territoryClient,
     responseKey: "points",
     body: () => ({ ...bounds }),
     onData: (rows) => setActiveOutagePointsCache(rows),
-    deps: [liveActive, bounds, zoom],
+    deps: [liveActive, !territoryClient, bounds, zoom],
   });
+
+  // Cold-warehouse toast for the warehouse-direct map routes above (the
+  // analytics queries publish their own).
+  useWarehouseStatusWhile(baseCellsLoading || pointsLoading || programCellsLoading || activeCellsLoading, "map");
 
 
   // The cells visible on the map may be from a different resolution
@@ -1306,16 +958,28 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // Dynamic min/max for numeric layers so the gradient always covers the
   // actual data range. Computed from the rows so both the grid paint
   // expression and the deck color ramp share one scale. Categorical n/a.
-  const { minVal, maxVal } = useMemo(() => {
-    if (layer.kind === "categorical") return { minVal: 0, maxVal: 1 };
-    let mn = Infinity, mx = -Infinity;
-    for (const r of activeRows) {
-      const v = num(r[layer.property]);
-      if (Number.isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; }
+  // Hexes under SCALE_MIN_CUSTOMERS don't set the top of the range: one
+  // premise with one complaint is 1,000 per 1K, which pushed every real hex
+  // (under ~200) into the bottom fifth of the ramp, so the whole map read
+  // green. They're still painted, clamped to the top colour. The bottom comes
+  // from every hex, so a 0 is never drawn as a higher value. All rows set the
+  // top when none are that big.
+  const { minVal, maxVal, maxClamped } = useMemo(() => {
+    if (layer.kind === "categorical") return { minVal: 0, maxVal: 1, maxClamped: false };
+    const big = activeRows.filter((r) => numOrZero(r.n_customers) >= SCALE_MIN_CUSTOMERS);
+    const scaleRows = big.length > 0 ? big : activeRows;
+    let mn = Infinity, mx = -Infinity, allMx = -Infinity;
+    for (const r of scaleRows) {
+      const v = numOrZero(r[layer.property]);
+      if (Number.isFinite(v) && v > mx) mx = v;
     }
-    if (!Number.isFinite(mn) || !Number.isFinite(mx)) return { minVal: 0, maxVal: 1 };
-    if (mn === mx) return { minVal: mn, maxVal: mn + 1 };
-    return { minVal: mn, maxVal: mx };
+    for (const r of activeRows) {
+      const v = numOrZero(r[layer.property]);
+      if (Number.isFinite(v)) { if (v < mn) mn = v; if (v > allMx) allMx = v; }
+    }
+    if (!Number.isFinite(mn) || !Number.isFinite(mx)) return { minVal: 0, maxVal: 1, maxClamped: false };
+    if (mn === mx) return { minVal: mn, maxVal: mn + 1, maxClamped: allMx > mn + 1 };
+    return { minVal: mn, maxVal: mx, maxClamped: allMx > mx };
   }, [activeRows, layer]);
 
   // For complaint volume at premise grain: percent of complaints in the current
@@ -1335,17 +999,23 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // no density blob, no polka-dot lattice. The cells fade out (HEX_*_OPACITY)
   // as the customer dots fade in. No per-frame React state needed.
 
-  // Customers inside the committed selection shape.
-  const selectedCustomers = useMemo(() => {
-    if (!selectionPoly || selectionPoly.length < 3) return [] as PointRow[];
-    return pointsCache.rows.filter((p) =>
-      pointInPolygon(num(p.longitude), num(p.latitude), selectionPoly),
-    );
-  }, [selectionPoly, pointsCache.rows]);
-  const selectedIds = useMemo(
-    () => new Set(selectedCustomers.map((c) => c.account_number)),
-    [selectedCustomers],
-  );
+  // Dots inside the committed selection shape: a mask over (and the indexes
+  // into) the DotSet on screen.
+  const selectedDots = useMemo(() => {
+    if (!selectionPoly || selectionPoly.length < 3) return null;
+    const d = pointsCache.dots;
+    let w = Infinity, e = -Infinity, so = Infinity, no = -Infinity;
+    for (const [x, y] of selectionPoly) { w = Math.min(w, x); e = Math.max(e, x); so = Math.min(so, y); no = Math.max(no, y); }
+    const mask = new Uint8Array(d.n);
+    const idx: number[] = [];
+    const pos = d.positions;
+    for (let k = 0; k < d.n; k++) {
+      const x = pos[2 * k], y = pos[2 * k + 1];
+      if (x < w || x > e || y < so || y > no) continue;
+      if (pointInPolygon(x, y, selectionPoly)) { mask[k] = 1; idx.push(k); }
+    }
+    return { dots: d, mask, idx };
+  }, [selectionPoly, pointsCache.dots]);
 
   // Zoomed-out, the same box/lasso selects the HEXES that overlap the shape
   // (dots aren't loaded yet). Overlap-inclusive: any hex touching the shape
@@ -1366,7 +1036,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // Detect this by comparing the number of colored cohort cells on screen against
   // how many cells were in the drawn selection.
   const cohortCellsShown = useMemo(() =>
-    baseCache.rows.filter((r) => num(r.n_customers) >= MIN_CUSTOMERS_FOR_COLOR).length,
+    baseCache.rows.filter((r) => numOrZero(r.n_customers) >= MIN_CUSTOMERS_FOR_COLOR).length,
   [baseCache.rows]);
   const selectionSpreadAcrossHexes =
     grain === "customer" && cohortCellsReady &&
@@ -1382,10 +1052,11 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // id round-trip); zoomed out, the highlighted hexes themselves (WYSIWYG —
   // the cohort is exactly what's outlined under the shape). Deduped by
   // polygon identity via a ref so it fires once per new selection, not on
-  // every pan (which only re-derives selectedCustomers/selectedHexes, leaving
+  // every pan (which only re-derives selectedDots/selectedHexes, leaving
   // selectionPoly unchanged).
-  const lastFocusPolyRef = useRef<[number, number][] | null>(null);
   useEffect(() => {
+    // A note about the last drawn area goes with it.
+    if (selectionPoly !== lastFocusPolyRef.current) setFocusNote(null);
     if (!selectionPoly) { lastFocusPolyRef.current = null; return; }
     if (selectionPoly === lastFocusPolyRef.current) return;
     lastFocusPolyRef.current = selectionPoly;
@@ -1397,31 +1068,61 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
       // premise of the drawn customers (premise_id NULL server-side), which is
       // the intended multi-site behavior. Using premise_number (never the
       // BIGINT premise_id) keeps the client on the string identity throughout.
-      if (grain === "premise") {
-        const prems = Array.from(new Set(selectedCustomers.map((c) => c.premise_number).filter(Boolean)));
-        if (prems.length > 0) {
-          writeFocus({ premiseNumbers: prems, grain }, "Drawn area", prems.length);
+      const commit = (premiseNumbers: (string | null)[], accountNumbers: (string | null)[]) => {
+        if (!cohortSpreads("rows", grain)) {
+          const prems = Array.from(new Set(premiseNumbers.filter((x): x is string => !!x)));
+          if (prems.length > 0) {
+            writeFocus({ premiseNumbers: prems, grain }, "Drawn area", prems.length);
+          }
+        } else {
+          const accts = accountNumbers.filter((x): x is string => !!x);
+          if (accts.length > 0) {
+            // Count distinct premises (premise_number) for the optimistic display.
+            const approxLocations = new Set(premiseNumbers).size;
+            writeFocus({ accountNumbers: accts, grain }, "Drawn area", approxLocations);
+          }
         }
-      } else {
-        const accts = selectedCustomers.map((c) => c.account_number);
-        if (accts.length > 0) {
-          // Count distinct premises (premise_number) for the optimistic display.
-          const approxLocations = new Set(selectedCustomers.map((c) => c.premise_number)).size;
-          writeFocus({ accountNumbers: accts, grain }, "Drawn area", approxLocations);
-        }
+      };
+      const sel = selectedDots;
+      if (!sel || sel.idx.length === 0) return;
+      const d = sel.dots;
+      // The warehouse path sends keys (accounts when the cohort spreads, else
+      // premises), and /focus/set takes at most this many.
+      const keyCount = d.points
+        ? new Set(sel.idx.map((k) => (cohortSpreads("rows", grain) ? d.points![k].account_number : d.points![k].premise_number))).size
+        : 0;
+      if (d.points && keyCount > FOCUS_EXPLICIT_ID_CAP) {
+        setFocusNote(`This area holds ${fmtNum(keyCount)} ${cohortSpreads("rows", grain) ? "accounts" : "premises"}; a focus group drawn here takes up to ${fmtNum(FOCUS_EXPLICIT_ID_CAP)}. Zoom in or draw a smaller area.`);
+      } else if (d.points) {
+        commit(sel.idx.map((k) => d.points![k].premise_number), sel.idx.map((k) => d.points![k].account_number));
+      } else if (d.rows) {
+        // Territory dots: the drawn rows are the cohort. The worker masks
+        // them at once; /focus/set gets them as a bitset (no keys, no cap).
+        // Rows drawn on another build than the worker's would mask the wrong
+        // premises: the dots refresh with the new build, so draw again then.
+        if (!territoryClient || d.version !== territoryClient.version) { setFocusNote("The map data just changed. Draw the area again."); return; }
+        const rowsDrawn = Uint32Array.from(sel.idx, (k) => d.rows![k]);
+        writeFocus(
+          { rows: bitsToBase64(rowsToBits(rowsDrawn, territoryClient.rows)), source_version: d.version, grain },
+          "Drawn area", undefined,
+          // Grain-following, as the keyed paths below: Premise grain pins the
+          // drawn premises, any other grain spreads to their customers' premises.
+          { kind: "rows", rows: rowsDrawn, spread: cohortSpreads("rows", grain) },
+        );
       }
     } else {
       const cells = selectedHexIds;
       if (cells.length > 0) {
-        // num(): the warehouse-direct /cells route returns n_customers as a
+        // numOrZero(): the warehouse-direct /cells route returns n_customers as a
         // JSON string, so a bare `s + r.n_customers` string-concatenates
         // ("0"+"5" → "05") and yields a garbage provisional count. Coerce first.
-        const approxLocations = selectedHexes.reduce((s, r) => s + num(r.n_customers), 0);
+        const approxLocations = selectedHexes.reduce((s, r) => s + numOrZero(r.n_customers), 0);
         // Send grain so the server can implement grain-following spread.
-        writeFocus({ hexes: cells, hexRes: effectiveResolution, grain }, cells.length === 1 ? "This hex" : `${cells.length} hexes`, approxLocations || undefined);
+        writeFocus({ hexes: cells, hexRes: effectiveResolution, grain }, cells.length === 1 ? "This hex" : `${cells.length} hexes`, approxLocations || undefined,
+          { kind: "hexes", resolution: effectiveResolution, cells, spread: cohortSpreads("hexes", grain) });
       }
     }
-    // selectedCustomers/selectedHexIds/writeFocus intentionally omitted: keying
+    // selectedDots/selectedHexIds/writeFocus intentionally omitted: keying
     // on the polygon identity is what scopes this to a fresh selection commit;
     // selectedHexIds/effectiveResolution/grain are read at commit time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1433,91 +1134,6 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     focusActive ? { label: focusLabel || "Focus group", kind: "selection" }
     : { label: "Service territory", kind: "viewport" };
 
-  const submitAsk = useCallback(async (overrideQuestion?: string) => {
-    // Accepts an explicit question (e.g. an empty-state suggestion chip) so
-    // callers don't have to round-trip through askInput state — setAskInput
-    // followed by submitAsk() in the same handler would still see the old
-    // askInput, since this callback's closure only refreshes on next render.
-    const q = (overrideQuestion ?? askInput).trim();
-    if (!q || asking) return;
-    const turnId = Date.now();
-    setAsking(true);
-    setAskInput("");
-    setChatOpen(true);
-    // Show the question + a "thinking" answer immediately so the user always
-    // sees that their question registered while Genie runs.
-    setGenieTurns((prev) => [...prev, { id: turnId, question: q, status: "thinking" }]);
-    setAskElapsed(0);
-    const t0 = Date.now();
-    const timer = setInterval(() => setAskElapsed(Math.round((Date.now() - t0) / 1000)), 500);
-    const patch = (p: Partial<GenieTurn>) =>
-      setGenieTurns((prev) => prev.map((t) => (t.id === turnId ? { ...t, ...p } : t)));
-    try {
-      const resp = await fetch("/api/genie/ask", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          question: q,
-          conversationId: genieConversationId,
-          // "Ask the map" defaults to the focus group when one is active (the
-          // server tells Genie it's a labeled segment and to default to it, but
-          // to honor "compare" / "vs territory" / "everyone" phrasing in the
-          // question itself). With no cohort, it runs across the whole territory.
-          sessionId: focusActive ? sessionId : undefined,
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok || data.error) throw new Error(data.error || `Request failed (${resp.status})`);
-      setGenieConversationId(data.conversationId ?? genieConversationId);
-      if (data.hasCustomerId && (data.customerIds || []).length > 0) {
-        // Customer-set answer → dots on the map + group in the right rail.
-        // Drop any single-customer drill / hex focus so the group panel wins
-        // (same precedence rule as drawing a fresh box/lasso).
-        setDrillSubject(null);
-        setSelectedCell(null);
-        patch({
-          status: "done",
-          customers: (data.customers ?? []) as PointRow[],
-          count: data.count,
-          truncated: !!data.truncated,
-          text: data.text || undefined,
-        });
-        // Auto-promote the answer to the focus cohort (query-defined, so it
-        // scales). Only customer-set answers reach here — a "compare vs
-        // territory" question returns aggregates, not a customer set, so it
-        // never lands in this branch to be wrongly promoted.
-        if (typeof data.sql === "string" && data.sql.trim()) {
-          writeFocus({ sql: data.sql }, q.length > 40 ? `${q.slice(0, 40)}…` : q);
-        }
-      } else if (data.text || (data.rows && data.rows.length > 0)) {
-        // Analytical / aggregate answer → text + result table in the chat.
-        patch({
-          status: "done",
-          text: data.text || "",
-          columns: (data.columns || []) as string[],
-          rows: (data.rows || []) as (string | null)[][],
-        });
-      } else {
-        patch({ status: "error", error: "No answer for that. Try rephrasing, or zoom to the area you mean." });
-      }
-    } catch (e) {
-      patch({ status: "error", error: e instanceof Error ? e.message : String(e) });
-    } finally {
-      clearInterval(timer);
-      setAsking(false);
-    }
-  }, [askInput, asking, genieConversationId, focusActive, sessionId, writeFocus]);
-
-  const resetGenie = useCallback(() => {
-    setGenieTurns([]);
-    setGenieConversationId(null);
-  }, []);
-
-  // Keep the conversation scrolled to the latest turn.
-  useEffect(() => {
-    const el = chatBodyRef.current;
-    if (el && chatOpen) el.scrollTop = el.scrollHeight;
-  }, [genieTurns, asking, chatOpen]);
 
   // ── Program-adoption lens ─────────────────────────────────────────
   // Active when a program layer + a program is picked (and not showing a Genie
@@ -1549,25 +1165,39 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // own value for the layer metric (complaints, outage minutes). Falls back to
   // the composite attention_score for layers without a per-customer field.
   // Program mode owns its own (adoption) coloring, so dotMetric is null there.
-  const dotMetric = useMemo(() => (programMode ? null : (layer.dotMetric ?? null)), [programMode, layer]);
+  // At premise grain the complaint dots show the complaints pinned to that
+  // premise (what its Premise inspector lists), not the customer's total.
+  const dotMetric = useMemo(() => {
+    if (programMode) return null;
+    const m = layer.dotMetric ?? null;
+    if (m && grain === "premise" && m.field === "recent_complaint_count_90d") {
+      return { ...m, field: "premise_complaint_count_90d", label: "Complaints at this premise" };
+    }
+    return m;
+  }, [programMode, layer, grain]);
   const dotField = (dotMetric?.field ?? "attention_score") as keyof PointRow;
   const dotReversed = dotMetric?.reversed ?? false;
   const dotScale = useMemo(() => {
-    const src = genieActive ? genieCustomers : pointsCache.rows;
     let mn = Infinity, mx = -Infinity;
-    for (const p of src) { const v = num(p[dotField] as number); if (v < mn) mn = v; if (v > mx) mx = v; }
+    if (genieActive) {
+      for (const p of genieCustomers) { const v = numOrZero(p[dotField] as number); if (v < mn) mn = v; if (v > mx) mx = v; }
+    } else {
+      const a = pointsCache.dots.nums[dotField as DotNumField];
+      for (let k = 0; k < a.length; k++) { const v = numOrZero(a[k]); if (v < mn) mn = v; if (v > mx) mx = v; }
+    }
     if (!Number.isFinite(mn)) { mn = 0; mx = 1; }
     if (mn === mx) mx = mn + 1;
     return { min: mn, max: mx };
-  }, [dotField, pointsCache.rows, genieActive, genieCustomers]);
+  }, [dotField, pointsCache.dots, genieActive, genieCustomers]);
 
   // Viewport tallies for the program legend: how the visible dots split across
   // adoption status. Only meaningful while dots are showing.
   const programCounts = useMemo(() => {
     let enrolledDetected = 0, detectedOnly = 0, enrolledOnly = 0, neither = 0;
     if (programMode) {
-      for (const p of pointsCache.rows) {
-        const e = !!p.is_enrolled, d = !!p.has_der;
+      const ds = pointsCache.dots;
+      for (let k = 0; k < ds.n; k++) {
+        const e = dotFlag(ds, "is_enrolled", k), d = dotFlag(ds, "has_der", k);
         if (e && d) enrolledDetected++;
         else if (d) detectedOnly++;
         else if (e) enrolledOnly++;
@@ -1575,7 +1205,118 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
       }
     }
     return { enrolledDetected, detectedOnly, enrolledOnly, neither };
-  }, [programMode, pointsCache.rows]);
+  }, [programMode, pointsCache.dots]);
+
+  // Per-dot colour and radius as binary attributes (no per-dot objects): the
+  // same rules the layer's accessors applied per PointRow.
+  const dotAttrs = useMemo(() => {
+    const ds = pointsCache.dots;
+    const sel = selectedDots && selectedDots.dots === ds && selectedDots.idx.length > 0 ? selectedDots.mask : null;
+    const { colors, radii } = dotPaint(ds, {
+      field: dotField as DotNumField, min: dotScale.min, max: dotScale.max,
+      color: (v) => colorForValue(v, dotScale.min, dotScale.max, dotReversed),
+      // Program lens: binary adoption status (optionally cross-referenced
+      // against the program's DER signal), NOT the attention gradient.
+      program: programMode ? {
+        derComparison,
+        enrolledDetected: hexToRgb(PROGRAM_ADOPTION_PALETTE.enrolledDetected),
+        detectedOnly: hexToRgb(PROGRAM_ADOPTION_PALETTE.detectedOnly),
+        enrolledOnly: hexToRgb(PROGRAM_ADOPTION_PALETTE.enrolledOnly),
+        neither: hexToRgb(PROGRAM_ADOPTION_PALETTE.neither),
+      } : null,
+      // Focus dimming: when an individual is drilled, only that dot stays
+      // lit; otherwise a box/lasso selection dims the customers outside it.
+      drill: drillSubject && drillReady(ds) ? (k) => isDrillDot(ds, k) : null,
+      selection: sel,
+      // A live cohort additionally dims everything outside it (`in_focus` per
+      // dot), gated on cohortPointsReady (not focusActive) so the round-trip
+      // after a cohort change holds the previous paint instead of blanking.
+      cohortReady: cohortPointsReady,
+      radius: CUSTOMER_DOT_RADIUS_METERS,
+    });
+    // deck.gl compares the binary data object by reference: one per paint,
+    // so a re-built layer (every 0.1 zoom fades the opacity) re-uploads nothing.
+    const data = {
+      length: ds.n,
+      attributes: {
+        getPosition: { value: ds.positions, size: 2 },
+        getFillColor: { value: colors, size: 4, normalized: true },
+        getRadius: { value: radii, size: 1 },
+      },
+    };
+    return { dots: ds, data };
+  }, [pointsCache.dots, dotScale, dotField, dotReversed, selectedDots, drillSubject, isDrillDot, drillReady,
+      cohortPointsReady, programMode, derComparison]);
+  // The drilled dots' positions (the halo), once per bundle and drill.
+  const drillRingPoints = useMemo(() => {
+    const ds = pointsCache.dots;
+    const ring: [number, number][] = [];
+    if (!drillSubject) return ring;
+    for (let k = 0; k < ds.n; k++) if (isDrillDot(ds, k)) ring.push([ds.positions[2 * k], ds.positions[2 * k + 1]]);
+    return ring;
+  }, [pointsCache.dots, drillSubject, isDrillDot]);
+
+  const clearSelection = useCallback(() => {
+    setSelectionPoly(null);
+    setDrawPts([]);
+    setSelectTool(null);
+    setSelectedCell(null);
+  }, []);
+
+  // A click outside the focus group: back to the whole territory in one click
+  // (the drawn shape, Genie answer, cohort and any open inspector), with the
+  // Undo toast. The top bar's attribute filters are a separate live slice and
+  // stay. clearFocus runs even before a pending write lands, so it can't
+  // strand a cohort. A Genie answer gets no Undo: it would bring back the
+  // cohort without the answer behind it.
+  // explicit (the Clear focus button): always clears the server's set, keeps
+  // the Undo, and starts a fresh Ask the Map conversation.
+  const dismissFocusGroup = useCallback((explicit = false) => {
+    const wasGenie = genieCustomers.length > 0;
+    clearSelection();
+    closeDrill();
+    // Only when a Genie answer is the group: resetting drops the conversation.
+    if (wasGenie || explicit) resetGenie();
+    if (explicit) clearFocus();
+    else if (focusActive || focusPending || wasGenie) clearFocus(wasGenie ? { quiet: true } : undefined);
+  }, [clearSelection, closeDrill, resetGenie, genieCustomers.length, focusActive, focusPending, clearFocus]);
+
+  // Whether dot k is outside the active focus group: by its in_focus flag
+  // once the cohort's dots have landed, else by the drawn shape. null = no
+  // group, or not known yet (the click goes through).
+  // A live cohort is judged only by its own flags: the drawn shape misses a
+  // Customer-grain spread (a boxed customer's other premises).
+  const dotOutsideGroup = useCallback((ds: DotSet, k: number): boolean | null => {
+    if (focusActive && cohortPointsReady && ds.cohort) return (ds.flags[k] & DOT_FLAG.in_focus) === 0;
+    // Before the cohort's dots land, the drawn shape, unless the grain spreads
+    // the cohort past it (a boxed customer's or owner's other premises).
+    if (!cohortSpreads("rows", grain) && selectionPoly && selectedDots && selectedDots.dots === ds) {
+      return selectedDots.mask[k] !== 1;
+    }
+    return null;
+  }, [focusActive, cohortPointsReady, grain, selectionPoly, selectedDots]);
+
+  // A dot click resolves to the selected grain's inspector. Territory dots
+  // carry no keys, so their row's keys are looked up first (POST /api/map/rows).
+  // With a focus group active, a premise outside it can't be opened: the click
+  // dismisses the group first (a second click then opens it).
+  const clickDot = useCallback((ds: DotSet, k: number) => {
+    if (dotOutsideGroup(ds, k)) { dismissFocusGroup(); return; }
+    const open = (premiseNumber: string | null | undefined, accountNumber: string | null | undefined) => {
+      if (grain === "premise") { if (premiseNumber) selectPremise(premiseNumber); }
+      else if (accountNumber) selectCustomer(accountNumber);
+    };
+    if (ds.points) { const o = ds.points[k]; open(o.premise_number, o.account_number); return; }
+    const c = territoryClientRef.current;
+    if (!c || !ds.rows) return;
+    c.keys([ds.rows[k]], ds.version ?? undefined)
+      .then((keys) => {
+        const acct = keys.account_number[0], cid = keys.customer_id[0];
+        if (acct && cid) knownCustomerRef.current.set(acct, cid);
+        open(keys.premise_number[0], acct);
+      })
+      .catch((e) => console.error("[territory] dot keys", e));
+  }, [grain, selectPremise, selectCustomer, dotOutsideGroup, dismissFocusGroup]);
 
   // The shape to render: the in-progress drawing, or the committed selection.
   const drawRing = useMemo<[number, number][] | null>(() => {
@@ -1591,282 +1332,18 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // deck.gl layers for "points" mode. The zoomed-out view is the MapLibre
   // value choropleth (cells-fill), so deck only carries the interactive
   // customer dots (fading in by zoom) and the selection shape.
-  const deckLayers = useMemo(() => {
-    // A blue halo around the drilled customer so the individual focus reads at
-    // a glance (paired with dimming every other dot below).
-    // Ring all matched dots — a customer-grain selection spans multiple premises,
-    // all of which should be outlined (not just the first one found).
-    const drillRing = (pts: PointRow[]) => new ScatterplotLayer<PointRow>({
-      id: "drill-highlight",
-      data: pts,
-      getPosition: (d) => [num(d.longitude), num(d.latitude)],
-      getFillColor: [0, 0, 0, 0],
-      stroked: true,
-      getLineColor: [79, 143, 247, 255],
-      lineWidthUnits: "pixels",
-      getLineWidth: 2.5,
-      radiusUnits: "pixels",
-      getRadius: 11,
-      radiusMinPixels: 9,
-      radiusMaxPixels: 13,
-      pickable: false,
-    });
-
-    const mn = dotScale.min, mx = dotScale.max, span = mx - mn || 1;
-
-    // A Genie answer overrides the zoom tier: render exactly the matched
-    // customers as dots at any zoom, colored by the active lens metric.
-    const buildGenieLayers = () => {
-      const matched = genieCustomers;
-      const gDrillPoints = drillSubject ? matched.filter((p) => isDrillMatch(p)) : null;
-      const genieLayers: any[] = [
-        new ScatterplotLayer<PointRow>({
-          id: "genie-dots",
-          data: matched,
-          getPosition: (d) => [num(d.longitude), num(d.latitude)],
-          getFillColor: (d) => {
-            const [r, g, b] = colorForValue(num(d[dotField] as number), mn, mx, dotReversed);
-            // Dim every dot except the drilled one when an individual is in focus.
-            const dim = !!drillSubject && !isDrillMatch(d);
-            return [r, g, b, dim ? 40 : 200];
-          },
-          getRadius: (d) => CUSTOMER_DOT_RADIUS + ((num(d[dotField] as number) - mn) / span) * CUSTOMER_DOT_RADIUS * 1.6,
-          radiusUnits: "pixels",
-          radiusMinPixels: 2,
-          radiusMaxPixels: 7,
-          stroked: false,
-          pickable: !selectTool,
-          autoHighlight: true,
-          highlightColor: [79, 143, 247, 230],
-          onClick: (info) => {
-            const o = info.object as PointRow | undefined;
-            // Dot click resolves to the selected grain's inspector, recording
-            // the full identity so a later grain flip re-scopes this selection.
-            if (o) selectFromPoint(o, grain);
-            return true;
-          },
-          updateTriggers: { getFillColor: [mn, mx, dotField, dotReversed, drillSubject], getRadius: [mn, mx, dotField] },
-        }),
-      ];
-      if (gDrillPoints && gDrillPoints.length > 0) genieLayers.push(drillRing(gDrillPoints));
-      return genieLayers;
-    };
-
-    // Active outages (live) layer: open-incident markers (visible at every zoom
-    // as the storm overview) + currently-out customer dots that fade in as you
-    // zoom past the hex → dots hand-off. The "% currently out" hex choropleth is
-    // drawn by MapLibre (cells-fill); deck only carries these live overlays.
-    const buildLiveLayers = () => {
-      const liveLayers: any[] = [];
-      const dotOpacity = dotOpacityForZoom(fadeZoom);
-      if (dotOpacity > 0 && activeOutagePointsCache.length > 0) {
-        liveLayers.push(new ScatterplotLayer<ActiveOutagePointRow>({
-          id: "active-out-dots",
-          data: activeOutagePointsCache,
-          opacity: dotOpacity,
-          getPosition: (d) => [num(d.longitude), num(d.latitude)],
-          // Critical-care customers who are out get an amber dot (priority
-          // restoration); everyone else is red.
-          getFillColor: (d) => (d.critical_care_flag ? [255, 205, 40, 235] : [239, 68, 68, 225]),
-          getRadius: (d) => (d.critical_care_flag ? CUSTOMER_DOT_RADIUS * 1.6 : CUSTOMER_DOT_RADIUS),
-          radiusUnits: "pixels",
-          radiusMinPixels: 2,
-          radiusMaxPixels: 6,
-          stroked: false,
-          pickable: !selectTool,
-          autoHighlight: true,
-          highlightColor: [255, 255, 255, 200],
-          onClick: (info) => {
-            const o = info.object as ActiveOutagePointRow | undefined;
-            if (o) selectPremise(o.premise_number);
-            return true;
-          },
-          updateTriggers: { getFillColor: [], getRadius: [] },
-        }));
-      }
-      // Open-incident markers: sized by customers out, red when major-event.
-      liveLayers.push(new ScatterplotLayer<ActiveOutageIncidentRow>({
-        id: "active-incidents",
-        data: activeIncidents,
-        getPosition: (d) => [num(d.centroid_lon), num(d.centroid_lat)],
-        getFillColor: (d) => (bool(d.is_major_event_day) ? [185, 28, 28, 230] : [249, 115, 22, 220]),
-        getLineColor: [255, 255, 255, 235],
-        stroked: true,
-        lineWidthUnits: "pixels",
-        getLineWidth: 1.5,
-        getRadius: (d) => 8 + Math.sqrt(num(d.n_customers_out)) * 1.6,
-        radiusUnits: "pixels",
-        radiusMinPixels: 7,
-        radiusMaxPixels: 36,
-        pickable: true,
-        autoHighlight: true,
-        highlightColor: [255, 255, 255, 120],
-      }));
-      return liveLayers;
-    };
-
-    if (genieActive && genieCustomers.length > 0) return buildGenieLayers();
-    if (liveMode) return buildLiveLayers();
-
-    // Below the fade window, or before points have loaded, the density cloud
-    // (a native MapLibre heatmap) carries the view by itself — deck draws
-    // nothing. As we cross DOTS_FADE_START the dots fade in on top of the
-    // still-glowing cloud, so the field never has a gap. (`dotOpacity` is the
-    // memo above — it also covers the pinned Dots/Hexes render modes.)
-    // The drawn selection shape renders at any zoom (over dots OR hexes), so the
-    // box/lasso is visible while selecting a zoomed-out region too.
-    const shapeLayer = shapeToRender && shapeToRender.length >= 2
-      ? new PolygonLayer<[number, number][]>({
-          id: "selection-shape",
-          data: [shapeToRender],
-          getPolygon: (d) => d as any,
-          filled: true,
-          getFillColor: [79, 143, 247, 28],
-          stroked: true,
-          getLineColor: [79, 143, 247, 220],
-          getLineWidth: 2,
-          lineWidthUnits: "pixels",
-          pickable: false,
-        })
-      : null;
-    if (dotOpacity <= 0 || pointsCache.rows.length === 0) return shapeLayer ? [shapeLayer] : [];
-
-    const hasSel = selectedIds.size > 0;
-    const hasDrill = !!drillSubject;
-    // Precomputed RGB for the program-adoption lens (avoids per-point hex parse).
-    const paEnrolledDetected = hexToRgb(PROGRAM_ADOPTION_PALETTE.enrolledDetected);
-    const paDetectedOnly = hexToRgb(PROGRAM_ADOPTION_PALETTE.detectedOnly);
-    const paEnrolledOnly = hexToRgb(PROGRAM_ADOPTION_PALETTE.enrolledOnly);
-    const paNeither = hexToRgb(PROGRAM_ADOPTION_PALETTE.neither);
-    const layers: any[] = [
-      new ScatterplotLayer<PointRow>({
-        id: "customer-dots",
-        data: pointsCache.rows,
-        // Layer-level opacity drives the cross-fade — a cheap uniform, so the
-        // fade costs nothing per frame (no per-point attribute recompute).
-        opacity: dotOpacity,
-        getPosition: (d) => [num(d.longitude), num(d.latitude)],
-        getFillColor: (d) => {
-          // Focus dimming: when an individual is drilled, only that dot stays
-          // lit; otherwise a box/lasso selection dims the customers outside it.
-          const inSel = hasDrill
-            ? isDrillMatch(d)
-            : (!hasSel || selectedIds.has(d.account_number));
-          // A live cohort additionally dims everything outside it, so the focus
-          // set pops over the territory (server-side `in_focus` per dot). Gated
-          // on cohortPointsReady (not focusActive) so during the round-trip
-          // after a cohort change — before any loaded dot carries a real
-          // `in_focus` — dimming holds the previous paint instead of blanking
-          // the whole layer for a beat (see cohortPointsReady above).
-          const lit = inSel && (!cohortPointsReady || !!d.in_focus);
-          // Program lens: binary adoption status (optionally cross-referenced
-          // against the program's DER signal), NOT the attention gradient.
-          if (programMode) {
-            const e = !!d.is_enrolled, det = !!d.has_der;
-            let rgb: RGB; let relevant: boolean;
-            if (derComparison) {
-              if (e && det)   { rgb = paEnrolledDetected; relevant = true; }
-              else if (det)   { rgb = paDetectedOnly;     relevant = true; }
-              else if (e)     { rgb = paEnrolledOnly;     relevant = true; }
-              else            { rgb = paNeither;          relevant = false; }
-            } else {
-              if (e)          { rgb = paEnrolledDetected; relevant = true; }
-              else            { rgb = paNeither;          relevant = false; }
-            }
-            const a = relevant ? 235 : 26;
-            return [rgb[0], rgb[1], rgb[2], lit ? a : Math.min(a, 18)];
-          }
-          const [r, g, b] = colorForValue(num(d[dotField] as number), mn, mx, dotReversed);
-          return [r, g, b, lit ? 235 : 30];
-        },
-        // Crisp markers that grow a little with the active metric. In program
-        // mode, the relevant (enrolled / detected) dots are enlarged to pop.
-        getRadius: (d) => {
-          if (programMode) {
-            const relevant = derComparison ? (!!d.is_enrolled || !!d.has_der) : !!d.is_enrolled;
-            return relevant ? CUSTOMER_DOT_RADIUS_METERS * 1.5 : CUSTOMER_DOT_RADIUS_METERS * 0.8;
-          }
-          return CUSTOMER_DOT_RADIUS_METERS + ((num(d[dotField] as number) - mn) / span) * CUSTOMER_DOT_RADIUS_METERS;
-        },
-        // Ground-scale radius so density reads correctly at every zoom (see
-        // CUSTOMER_DOT_RADIUS_METERS) — radiusMin/MaxPixels still clamp the
-        // rendered size in screen space, same as when this was pixel-based.
-        radiusUnits: "meters",
-        radiusMinPixels: 1.5,
-        radiusMaxPixels: CUSTOMER_DOT_MAX_PX,
-        stroked: false,
-        // Disable picking while drawing so a drag-release doesn't also
-        // fire a dot click → open drill panel.
-        pickable: !selectTool,
-        autoHighlight: true,
-        highlightColor: [79, 143, 247, 230],
-        onClick: (info) => {
-          const o = info.object as PointRow | undefined;
-          // Dot click resolves to the selected grain's inspector.
-          if (o) {
-            if (grain === "premise") selectPremise(o.premise_number);
-            else selectCustomer(o.account_number);
-          }
-          return true;
-        },
-        updateTriggers: {
-          getFillColor: [mn, mx, dotField, dotReversed, hasSel, selectedIds, programMode, derComparison, drillSubject, cohortPointsReady, focusVersion],
-          getRadius: [mn, mx, dotField, programMode, derComparison],
-        },
-      }),
-    ];
-    // Halo all matched dots — a customer-grain selection spans multiple premises.
-    if (hasDrill) {
-      const dps = pointsCache.rows.filter((p) => isDrillMatch(p));
-      if (dps.length > 0) layers.push(drillRing(dps));
-    }
-    if (shapeLayer) layers.push(shapeLayer);
-    return layers;
-  }, [fadeZoom, dotOpacity, pointsCache.rows, selectPremise, selectCustomer, selectFromPoint, isDrillMatch,
-      selectTool, selectedIds, shapeToRender, genieActive, genieCustomers,
-      programMode, derComparison, drillSubject, dotField, dotReversed, dotScale,
-      cohortPointsReady, focusVersion, grain,
+  const deckLayers = useMemo(() => buildDeckLayers({
+    fadeZoom, dotOpacity, dotAttrs, drillRingPoints, clickDot, selectPremise, selectFromPoint, isDrillMatch, selectTool, shapeToRender, genieActive, genieCustomers, drillSubject, dotField, dotReversed, dotScale, grain, liveMode, activeOutagePointsCache, activeIncidents,
+    territoryClientRef,
+  }), [fadeZoom, dotOpacity, dotAttrs, drillRingPoints, clickDot, selectPremise, selectFromPoint, isDrillMatch,
+      selectTool, shapeToRender, genieActive, genieCustomers,
+      drillSubject, dotField, dotReversed, dotScale, grain,
       liveMode, activeOutagePointsCache, activeIncidents]);
 
-  // Tooltip for deck layers (hex + dots). Heatmap isn't pickable.
-  const getDeckTooltip = useCallback((info: any) => {
-    const o = info.object;
-    if (!o) return null;
-    if (info.layer?.id === "customer-dots" || info.layer?.id === "genie-dots") {
-      const p = o as PointRow;
-      // Lead with the value the dot is colored by, so the color is legible.
-      const metricLine = dotMetric
-        ? `${dotMetric.label}: ${fmtNum(num(p[dotMetric.field as keyof PointRow] as number), 0)}${dotMetric.unit}`
-        : null;
-      const tags = [
-        p.payment_stressed_flag ? "payment stress" : null,
-        p.complaint_risk_tier === "high" || p.complaint_risk_tier === "elevated"
-          ? `${p.complaint_risk_tier} complaint risk${p.complaint_risk_category ? ` (${p.complaint_risk_category})` : ""}`
-          : null,
-        p.churn_risk_band === "high" ? "dissatisfied" : null,
-        p.critical_care_flag ? "critical care" : null,
-        num(p.recent_complaint_count_90d) >= 2 ? `${p.recent_complaint_count_90d} complaints` : null,
-      ].filter(Boolean).join(" · ");
-      return `${metricLine ? metricLine + "\n" : ""}${p.customer_class} · ${p.engagement_tier} engagement${tags ? "\n" + tags : ""}`;
-    }
-    if (info.layer?.id === "active-incidents") {
-      const i = o as ActiveOutageIncidentRow;
-      const cc = num(i.n_critical_care_out) > 0 ? `\n${fmtNum(i.n_critical_care_out)} critical-care` : "";
-      return `${fmtNum(i.n_customers_out)} customers out · ${(i.cause_code || "").replace(/_/g, " ")}\nCrew: ${(i.crew_status || "").replace(/_/g, " ")} · ETA ~${fmtDuration(i.eta_minutes)}${cc}`;
-    }
-    if (info.layer?.id === "active-out-dots") {
-      const p = o as ActiveOutagePointRow;
-      const cc = p.critical_care_flag ? "\ncritical care · priority restoration" : "";
-      return `Out for ${fmtDuration(p.minutes_out_so_far)} · ${(p.cause_code || "").replace(/_/g, " ")}\nCrew: ${(p.crew_status || "").replace(/_/g, " ")}${cc}`;
-    }
-    if (info.layer?.id === "h3-hex") {
-      const v = layer.kind === "categorical"
-        ? (o.dominant_theme || "none").replace(/_/g, " ")
-        : `${fmtNum(num(o[layer.property]), 1)}${layer.unit}`;
-      return `${fmtNum(num(o.n_customers))} customers · ${layer.label}: ${v}`;
-    }
-    return null;
-  }, [layer, dotMetric]);
+  const getDeckTooltip = useCallback(
+    (info: any) => deckTooltip(info, pointsCacheRef.current.dots, layer, dotMetric, grain),
+    [layer, dotMetric, grain],
+  );
 
   // MapLibre paint expression for the choropleth.
   const fillColor = useMemo(() => {
@@ -1907,6 +1384,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     };
     setZoom(evt.viewState.zoom);
     setLiveZoom(evt.viewState.zoom);
+    mapPerf()?.causes.push({ t: performance.now(), kind: "camera" });
     if (lastFetchedBoundsRef.current && boundsContain(lastFetchedBoundsRef.current, viewport)) return;
     const padded = padBounds(viewport, VIEWPORT_PAD);
     lastFetchedBoundsRef.current = padded;
@@ -1939,9 +1417,19 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     const maplibreMap = map.getMap();
     maplibreMap.touchZoomRotate.disableRotation();
 
+    // Submit Feedback reads the map's frame from here.
+    unregisterCaptureRef.current?.();
+    unregisterCaptureRef.current = registerMapCapture(mapCanvasCapture(maplibreMap));
+
     // Dev-only escape hatch for inspecting MapLibre's transform/canvas state
     // directly (e.g. after a tab round-trip). Stripped from production bundles.
     if (import.meta.env.DEV) (window as any).__c360map = maplibreMap;
+    if (MAP_PERF) {
+      (window as any).__c360MapPerf = {
+        map: maplibreMap, causes: [], renders: [], dots: () => pointsCacheRef.current.dots, cohort: () => lastCohortRef.current,
+        toggleIssueFlag: (flag: string) => setFilters((f) => ({ ...f, issueFlags: toggleSet(f.issueFlags, flag) })),
+      } satisfies MapPerfProbe;
+    }
 
     // Guard against MapLibre losing sync with its container — e.g. the
     // drill-rail opening/closing while Explorer is visible, or (belt and
@@ -1950,7 +1438,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     // slips through anyway. Attached here, not in an empty-deps effect: react-
     // map-gl instantiates the MapLibre instance in a microtask after mount, so
     // an effect that reads mapRef.current with `[]` deps runs before it exists
-    // and permanently no-ops (confirmed root cause of the old dead observer).
+    // and permanently no-ops.
     const el = maplibreMap.getContainer();
     const ro = new ResizeObserver(() => {
       if (el.clientWidth > 0 && el.clientHeight > 0) maplibreMap.resize();
@@ -1960,6 +1448,18 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   }, []);
 
   useEffect(() => () => resizeObserverRef.current?.disconnect(), []);
+
+  // Map probe (?map_perf=1): a filter change is a cause; the frame after each
+  // layer-data commit is a render.
+  useEffect(() => { mapPerf()?.causes.push({ t: performance.now(), kind: "filter" }); }, [debouncedFilters]);
+  useEffect(() => {
+    const probe = mapPerf();
+    const m = mapRef.current?.getMap();
+    if (!probe || !m) return;
+    const cells = baseCache.rows.length, dots = pointsCache.dots.n;
+    m.once("render", () => probe.renders.push({ t: performance.now(), cells, dots }));
+    m.triggerRepaint();
+  }, [baseCache, pointsCache, programCache, activeCellCache]);
 
   // Explicit resize on the hidden -> visible edge (tab return). Fix 1
   // (.explorer-root.is-hidden) already keeps the container non-degenerate the
@@ -1972,6 +1472,26 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     const raf = requestAnimationFrame(() => mapRef.current?.getMap()?.resize());
     return () => cancelAnimationFrame(raf);
   }, [visible]);
+
+  // A populated hex becomes the focus (a click, or the demo tour).
+  const commitHex = useCallback((h3: string, cell: CellRow) => {
+    // Supersedes any prior box shape WITHOUT dropping the focus (don't call
+    // clearSelection, which also nulls selectedCell and would kill the outline
+    // for this frame).
+    setSelectionPoly(null);
+    setDrawPts([]);
+    lastFocusPolyRef.current = null;
+    if (h3 === selectedCell) return; // already focused — avoid needless round-trip
+    setSelectedCell(h3);
+    setDrillSubject(null);
+    writeFocus(
+      { hex: { cellId: h3, resolution: effectiveResolution }, grain },
+      "This hex",
+      numOrZero(cell.n_customers),
+      // focusPlugin's hex rule: only Customer grain spreads.
+      { kind: "hexes", resolution: effectiveResolution, cells: [h3], spread: cohortSpreads("hexes", grain) },
+    );
+  }, [writeFocus, effectiveResolution, selectedCell, grain]);
 
   const onMapClick = useCallback((e: MapLayerMouseEvent) => {
     // Hex click: in the zoomed-out choropleth (dots not yet showing), clicking a
@@ -1990,38 +1510,19 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     // entirely all fall into the empty-click path (→ clear to territory).
     // NOTE: we test here, never by disabling cells-fill interactivity — that
     // would break click-drill through the layer to underlying map features.
-    const hitPopulatedHex = !!clickedCell && num(clickedCell.n_customers) >= MIN_CUSTOMERS_FOR_COLOR;
+    const hitPopulatedHex = !!clickedCell && numOrZero(clickedCell.n_customers) >= MIN_CUSTOMERS_FOR_COLOR;
 
     if (!hitPopulatedHex) {
-      // Empty click (blank space, gray cell, or cohort-blanked cell) → clear to
-      // territory, exactly like the dots tier. Undoable via toast. Also drop
-      // any box/lasso region: selectionPoly drives BOTH the blue selection box and
-      // the per-hex blue outlines (selectedHexes), so leaving it set would strand
-      // those outlines on the map after the focus is gone. lastFocusPolyRef reset
-      // so an identical redraw still re-commits.
-      setSelectedCell(null);
-      setSelectionPoly(null);
-      setDrawPts([]);
-      lastFocusPolyRef.current = null;
-      if (focusActive) clearFocus();
+      // Empty click (blank space, gray cell, or cohort-blanked cell) → back to
+      // the territory, as in the dots tier (dismissFocusGroup: undoable). It
+      // drops any box/lasso region too: selectionPoly drives BOTH the blue
+      // selection box and the per-hex outlines (selectedHexes).
+      dismissFocusGroup();
       return;
     }
 
-    // Populated hex → commit it as the focus, superseding any prior box shape
-    // WITHOUT dropping the focus (don't call clearSelection, which also nulls
-    // selectedCell and would kill the outline for this frame).
-    setSelectionPoly(null);
-    setDrawPts([]);
-    lastFocusPolyRef.current = null;
-    if (h3 === selectedCell) return; // already focused — avoid needless round-trip
-    setSelectedCell(h3);
-    setDrillSubject(null);
-    writeFocus(
-      { hex: { cellId: h3!, resolution: effectiveResolution }, grain },
-      "This hex",
-      clickedCell!.n_customers,
-    );
-  }, [genieActive, dotsVisible, focusActive, clearFocus, writeFocus, effectiveResolution, baseCache.rows, selectedCell, grain]);
+    commitHex(h3!, clickedCell!);
+  }, [genieActive, dotsVisible, dismissFocusGroup, baseCache.rows, commitHex]);
 
   const onMapMouseDown = useCallback((e: MapLayerMouseEvent) => {
     if (!selectTool) return;
@@ -2060,18 +1561,11 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     setSelectTool(null); // exit the tool but keep the selection
   }, [selectTool]);
 
-  const clearSelection = useCallback(() => {
-    setSelectionPoly(null);
-    setDrawPts([]);
-    setSelectTool(null);
-    setSelectedCell(null);
-  }, []);
-
-  // Click on empty map (no dot) to dismiss the current focus. deck only calls
-  // this top-level onClick when no pickable object was hit (the dot layer's
-  // onClick returns true and stops here), so dot selection is unaffected.
-  // Clicking INSIDE an active selection shape is left alone — that's
-  // interacting with the group; only a click OUTSIDE it clears.
+  // Click on empty map (no dot) to dismiss the current focus group, as in the
+  // hex view. deck only calls this top-level onClick when no pickable object
+  // was hit (the dot layer's onClick returns true and stops here). Clicking
+  // INSIDE an active selection shape is left alone — that's interacting with
+  // the group; only a click OUTSIDE it clears.
   const onDeckClick = useCallback((info: any) => {
     if (info?.object || selectTool) return; // hit a dot, or mid-draw
     // In the hex tier, MapLibre's cells-fill owns all click handling (onMapClick).
@@ -2080,10 +1574,9 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     if (!dotsVisible && !genieActive) return;
     const c = info?.coordinate;
     if (selectionPoly && c && pointInPolygon(c[0], c[1], selectionPoly)) return;
-    if (selectionPoly) { clearSelection(); setDrillSubject(null); return; }
-    if (genieCustomers.length > 0) { resetGenie(); setDrillSubject(null); return; }
-    if (drillSubject) { closeDrill(); }
-  }, [selectTool, dotsVisible, genieActive, selectionPoly, genieCustomers.length, drillSubject, clearSelection, resetGenie, closeDrill]);
+    if (selectionPoly || focusActive || genieCustomers.length > 0) { dismissFocusGroup(); return; }
+    if (drillSubject) closeDrill();
+  }, [selectTool, dotsVisible, genieActive, selectionPoly, focusActive, genieCustomers.length, drillSubject, dismissFocusGroup, closeDrill]);
 
   // "Frame territory" — pure navigation: fit the camera to every customer in the
   // dataset. Always available; does NOT touch the focus group (clearing is a
@@ -2106,15 +1599,13 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
   // Leaves the camera where it is so you keep your place; use Frame territory to
   // reframe the macro view.
   const clearFocusGroup = useCallback(() => {
-    clearSelection();
-    resetGenie();
-    clearFocus();
+    dismissFocusGroup(true);
     // Attribute filters are a separate live-slice state (see nActiveFilters /
     // the top-bar filter chip) — clear them too, or "Clear focus" would leave
     // the map silently narrowed even though the tooltip promises a return to
     // the whole territory.
     setFilters(emptyFilterState());
-  }, [clearSelection, resetGenie, clearFocus]);
+  }, [dismissFocusGroup]);
 
   // "Frame cohort" — fit the map to the focus set's extent, but keep the zoom in
   // the DOTS range so the focus group stays visible as highlighted dots. Without
@@ -2124,16 +1615,10 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     const ext = focusSummary?.extent;
     const m = mapRef.current;
     if (!m || !ext) return;
-    const bbox: [[number, number], [number, number]] = [[ext.west, ext.south], [ext.east, ext.north]];
-    const cam = typeof m.cameraForBounds === "function" ? m.cameraForBounds(bbox, { padding: 64 }) : null;
-    if (cam && typeof cam.zoom === "number" && cam.center) {
-      // Clamp into [DOTS_FADE_END, 13]: never zoom out into the hex view, never
-      // over-zoom a tiny cohort. A cohort wider than the dots view shows its
-      // dense centre as dots; the user can pan to see the rest.
-      m.flyTo({ center: cam.center, zoom: Math.min(Math.max(cam.zoom, DOTS_FADE_END), 13), duration: 800 });
-    } else {
-      m.fitBounds(bbox, { padding: 64, duration: 800, maxZoom: 13 });
-    }
+    // Zoom in [DOTS_FADE_END, 13]: never out into the hex view, never
+    // over-zoomed on a tiny cohort. A cohort wider than the dots view shows its
+    // dense centre as dots; the user can pan to see the rest.
+    flyToBounds(m, [[ext.west, ext.south], [ext.east, ext.north]], { padding: 64, duration: 800, minZoom: DOTS_FADE_END, maxZoom: 13 });
   }, [focusSummary]);
 
   // Top-bar search picked a customer, or the profile drawer asked to show all
@@ -2163,290 +1648,172 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
     if (pts) {
       const lons = pts.map((p) => p.lon);
       const lats = pts.map((p) => p.lat);
-      const bbox: [[number, number], [number, number]] = [
-        [Math.min(...lons), Math.min(...lats)],
-        [Math.max(...lons), Math.max(...lats)],
-      ];
-      const cam = typeof m.cameraForBounds === "function" ? m.cameraForBounds(bbox, { padding: 80 }) : null;
-      if (cam && typeof cam.zoom === "number" && cam.center) {
-        m.flyTo({ center: cam.center, zoom: Math.min(cam.zoom, 13), duration: 900 });
-      } else {
-        m.fitBounds(bbox, { padding: 80, duration: 900, maxZoom: 13 });
-      }
+      flyToBounds(m, [[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]],
+        { padding: 80, duration: 900, maxZoom: 13 });
     } else if (Number.isFinite(focus.lat) && Number.isFinite(focus.lon)) {
       m.flyTo({ center: [focus.lon, focus.lat], zoom: Math.max(zoom, 13.5), duration: 900 });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus?.ts]);
 
+  // ── The demo tour's handle (demo/registry.ts): the same state changes the
+  // controls make. Reassigned every render, so the tour reads current values.
+  const lastAnswer = genieTurns.length === 0 ? "none" : genieTurns[genieTurns.length - 1].status;
+  const demoRef = useRef<MapDemoHandle | null>(null);
+  demoRef.current = {
+    reset: () => {
+      clearSelection();
+      resetGenie();
+      if (focusActive) void clearFocus({ quiet: true });
+      setFilters(emptyFilterState());
+      closeDrill();
+      setLayerId("complaints_per_1k");
+      setComplaintTheme("");
+      setRenderMode("auto");
+      setHexResOverride(null);
+      preSnapGrainRef.current = null;
+      setGrain("premise");
+      setFocusPanelOpen(false);
+      setSavingGroupAt(false);
+    },
+    frameTerritory: (durationMs) => {
+      const m = mapRef.current;
+      if (!m) return;
+      if (territoryBounds) {
+        m.fitBounds([[territoryBounds.west, territoryBounds.south], [territoryBounds.east, territoryBounds.north]], { padding: 48, duration: durationMs });
+      } else {
+        m.flyTo({ center: [INITIAL_VIEW.longitude, INITIAL_VIEW.latitude], zoom: INITIAL_VIEW.zoom, duration: durationMs });
+      }
+    },
+    flyTo: (at, z, durationMs) => { mapRef.current?.flyTo({ center: [at.lon, at.lat], zoom: z, duration: durationMs }); },
+    setGrain: (g) => { preSnapGrainRef.current = null; setGrain(g); },
+    // The reddest well-populated hex on screen: the layer's own coloured
+    // value, so the pick is visibly the hot one. The tour then centres it.
+    hottestCell: () => {
+      const m = mapRef.current;
+      if (!m || dotsVisible) return null;
+      const b = m.getBounds();
+      let best: { h3: string; at: { lat: number; lon: number }; v: number } | null = null;
+      for (const r of baseCache.rows) {
+        if (numOrZero(r.n_customers) < HOT_CELL_MIN_CUSTOMERS) continue;
+        const [lat, lon] = cellToLatLng(r.h3_index);
+        if (!b.contains([lon, lat])) continue;
+        const v = numOrZero(r[layer.property as keyof CellRow] as number);
+        if (!best || v > best.v) best = { h3: r.h3_index, at: { lat, lon }, v };
+      }
+      return best && { h3: best.h3, at: best.at };
+    },
+    selectCell: (h3) => {
+      // A hex picked at another zoom: the one at this zoom's resolution under
+      // its centre.
+      const id = getResolution(h3) === effectiveResolution ? h3 : latLngToCell(...cellToLatLng(h3), effectiveResolution);
+      const cell = baseCache.rows.find((r) => r.h3_index === id);
+      if (!cell || dotsVisible || genieActive) return false;
+      commitHex(id, cell);
+      return true;
+    },
+    selectShape: (ring) => {
+      // As finishing a box drag (onMapMouseUp).
+      setSelectTool(null);
+      setDrawPts([]);
+      setDrillSubject(null);
+      setSelectedCell(null);
+      setSelectionPoly(ring);
+    },
+    saveGroup: async (name) => {
+      const out = await saveCurrentGroupAs(unusedGroupName(name, focusGroups));
+      return "groupId" in out ? out.groupId : null;
+    },
+    ask: (q) => { void submitAsk(q); },
+    setAskText: (t) => { setChatOpen(true); setAskInput(t); },
+    project: (at) => {
+      const m = mapRef.current;
+      if (!m) return null;
+      const p = m.project([at.lon, at.lat]);
+      const r = m.getContainer().getBoundingClientRect();
+      if (p.x < 0 || p.y < 0 || p.x > r.width || p.y > r.height) return null;
+      return { x: r.left + p.x, y: r.top + p.y };
+    },
+    status: () => ({
+      moving: mapRef.current?.isMoving() ?? false,
+      zoom,
+      cellsLoading: baseCellsLoading || effectiveResolution !== resolution,
+      cellCount: layerData.rows.length,
+      focusActive,
+      focusReady: focusActive && !focusPending && summaryVersion === focusVersion && groupDataCurrent && !groupLoading
+        && (dotsVisible ? cohortReady : cohortRevealReady || genieActive),
+      canSave: canSaveGroup,
+      drillOpen: drillSubject !== null,
+      asking,
+      lastAnswer,
+    }),
+  };
+  useEffect(() => registerMapDemo(() => demoRef.current!), []);
+
   return (
     <div className="explorer-shell">
-      <div className="explorer-context-bar">
-        <div className="context-scope">
-          <span className={`context-dot ${scope.kind}`} />
-          {focusActive ? (
-            <>
-              {/* The scope label IS the focus-group identity; the count shows
-                  once here (deduped from the launcher button) and in lockstep
-                  with the rail header. */}
-              <span className="context-scope-label"><strong>{scope.label}</strong></span>
-              {groupData && (
-                <span className={`context-count${groupLoading ? " is-refreshing" : ""}`}>
-                  {formatUnitCount(
-                    fmtNum(grain === "customer" ? (groupData.distinctCustomers ?? groupData.total ?? 0) : (groupData.total ?? 0)),
-                    grain === "customer" ? (groupData.distinctCustomers ?? groupData.total ?? 0) : (groupData.total ?? 0),
-                    grain === "customer" ? "customer" : "premise",
-                  )}
-                </span>
-              )}
-            </>
-          ) : (
-            <span className="context-scope-label"><strong>Service territory</strong></span>
-          )}
-        </div>
-        {/* Master grain selector — drives the headline count, dot selection
-            semantics, and the default inspector that opens on a dot click. */}
-        <div className="grain-selector" title="Choose the entity your clicks and counts refer to">
-          <span className="map-select-label">View by</span>
-          {(["customer", "premise"] as const).map((g) => {
-            const grainSupported = (layer.supportedGrains ?? ['premise', 'customer']).includes(g);
-            return (
-              <button
-                key={g}
-                type="button"
-                className={`map-select-btn ${grain === g ? "active" : ""} ${!grainSupported ? "disabled" : ""}`}
-                aria-disabled={!grainSupported}
-                title={!grainSupported ? "This layer's metric is customer-level — grain locked to Customer" : undefined}
-                onClick={() => {
-                  if (!grainSupported) return;
-                  preSnapGrainRef.current = null;
-                  setGrain(g);
-                }}
-              >
-                {g === "customer" ? "Customer" : "Premise"}
-              </button>
-            );
-          })}
-        </div>
-        <div className="context-actions">
-          {/* Attribute filters are a live view-slice independent of the focus
-              cohort (nActiveFilters can be > 0 with no focus group active) —
-              surface them here so the narrowing is never invisible at the top
-              level. Clicking ✕ resets filters only; the cohort (if any) is
-              untouched. */}
-          {nActiveFilters > 0 && (
-            <button
-              type="button"
-              className="context-btn"
-              onClick={() => setFilters(emptyFilterState())}
-              title={`Map is sliced by: ${filterSummary}. Click to clear.`}
-            >
-              ⧩ {nActiveFilters} attribute{nActiveFilters > 1 ? "s" : ""} ✕
-            </button>
-          )}
-          <button
-            type="button"
-            className="context-btn"
-            onClick={frameTerritory}
-            title="Zoom the map to fit the entire service territory"
-          >
-            ⤢ Frame territory
-          </button>
-          {focusActive && (
-            <button
-              type="button"
-              className="context-btn"
-              onClick={frameCohort}
-              disabled={!focusSummary?.extent}
-              title="Zoom the map to fit the focus group"
-            >
-              ⤢ Frame focus
-            </button>
-          )}
-          {focusActive && (
-            <button
-              type="button"
-              className="context-btn"
-              onClick={clearFocusGroup}
-              title="Clear the focus group — metrics return to the whole territory"
-            >
-              ✕ Clear focus
-            </button>
-          )}
-          <div className="focus-launcher">
-            <button
-              type="button"
-              className={`context-btn primary ${focusPanelOpen ? "open" : ""}`}
-              onClick={() => setFocusPanelOpen((o) => !o)}
-              title={focusActive
-                ? "Edit the focus group, or define a new one (words, attributes, or drawing)"
-                : "Build a focus group: in words, by attributes, or by drawing on the map"}
-            >
-              {focusActive ? "✎ Edit focus" : "⊕ Build focus group"}
-            </button>
-          </div>
-        </div>
-      </div>
+      <ExplorerContextBar
+        scope={scope}
+        focusActive={focusActive}
+        focusSummary={focusSummary}
+        focusLabel={focusLabel}
+        groupData={groupData}
+        groupLoading={groupLoading}
+        grain={grain}
+        setGrain={setGrain}
+        layer={layer}
+        preSnapGrainRef={preSnapGrainRef}
+        nActiveFilters={nActiveFilters}
+        filterSummary={filterSummary}
+        setFilters={setFilters}
+        frameTerritory={frameTerritory}
+        frameCohort={frameCohort}
+        clearFocusGroup={clearFocusGroup}
+        savedStateAvailable={savedStateAvailable}
+        savingGroup={savingGroup}
+        setSavingGroupAt={setSavingGroupAt}
+        canSaveGroup={canSaveGroup}
+        currentSaveable={currentSaveable}
+        activeLoadedGroup={activeLoadedGroup}
+        focusGroups={focusGroups}
+        saveCurrentGroup={saveCurrentGroup}
+        focusPanelOpen={focusPanelOpen}
+        setFocusPanelOpen={setFocusPanelOpen}
+      />
     <div className="explorer-map-wrap">
       <div className="explorer-map-container">
-        <div className="map-toolbar">
-          <div className="map-layer-picker">
-            <label>Layer</label>
-            <select value={layerId} onChange={(e) => {
-              const newId = e.target.value;
-              const spec = LAYERS.find((l) => l.id === newId);
-              const supported = spec?.supportedGrains ?? (['premise', 'customer'] as const);
-              const g = grain as 'premise' | 'customer';
-              if (!supported.includes(g)) {
-                // New layer doesn't support current grain — snap to customer and remember.
-                preSnapGrainRef.current = g;
-                setGrain(supported[0] as Grain);
-              } else if (preSnapGrainRef.current !== null && supported.includes(preSnapGrainRef.current)) {
-                // Returning from a customer-only layer — restore the remembered grain.
-                setGrain(preSnapGrainRef.current as Grain);
-                preSnapGrainRef.current = null;
-              }
-              setLayerId(newId);
-            }}>
-              {LAYERS.map((l) => (
-                <option key={l.id} value={l.id}>{l.label}</option>
-              ))}
-            </select>
-            {(baseCellsLoading || pointsLoading || (layer.needsProgram && programCellsLoading) || (layer.isLiveOutage && activeCellsLoading)) && (
-              <span className="map-loading-pip" title="Updating…" />
-            )}
-            {pointsError && !pointsLoading && (
-              <span className="map-loading-pip" style={{ background: "var(--red, #ef4444)", animation: "none" }} title="Customer dots unavailable — pan or zoom to retry" />
-            )}
-          </div>
-          {/* Complaint volume can be focused on one complaint theme — pick a
-              sub-category to recolor the map by just that theme's volume. */}
-          {layerId === "complaints_per_1k" && (
-            <div className="map-program-picker">
-              <label>Theme</label>
-              <select value={complaintTheme} onChange={(e) => setComplaintTheme(e.target.value)}>
-                <option value="">All complaints</option>
-                {COMPLAINT_THEME_GROUPS.map((g) => (
-                  <optgroup key={g.category} label={g.category}>
-                    {g.options.map((o) => (
-                      <option key={o.value} value={o.value}>{o.label}</option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </div>
-          )}
-          {/* Program sub-selection sits on its OWN row beneath the layer
-              picker — program names are long, so keeping it inline pushed the
-              select out past the toolbar box and over the map. */}
-          {layer.needsProgram && (
-            <div className="map-program-picker">
-              <label>Program</label>
-              <select
-                value={programId || ""}
-                onChange={(e) => setProgramId(e.target.value)}
-                disabled={programs.loading}
-              >
-                {rows(programs.data).map((p) => (
-                  <option key={p.program_id} value={p.program_id}>{p.program_name}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          {/* The render mode (density cloud vs. individual dots) is already
-              obvious from the map and spelled out by the legend, so we don't
-              prepend a Density/Dots chip to the layer description. */}
-          <div className="map-layer-desc">
-            <span className="map-layer-desc-text">{
-              grain === "premise"
-                ? layer.id === "complaints_per_1k" ? "Complaints per 1,000 premises in the last 90 days. ~35% of complaints can't be attributed to a specific address and are excluded from this count."
-                : layer.id === "outage_exposure"   ? "Average outage minutes per premise in the last 90 days."
-                : layer.id === "program_enrolled"  ? "Per-premise dots colored by enrollment in the selected program. Only the enrolled site lights up for multi-site customers. Zoomed out, a hex grid shaded by enrollment rate."
-                : layer.description
-                : layer.description
-            }</span>
-          </div>
-          {/* Force dots or hexes at any zoom, instead of the automatic
-              cross-fade. Disabled (and reads as Auto) during a Genie answer
-              or the live-outage layer — both own their own rendering, so
-              pinning a mode there wouldn't do anything. */}
-          <div
-            className="map-render-mode"
-            title={renderModeLocked ? "Not available for this view" : "Force dots or hexes at any zoom, or follow the automatic zoom fade"}
-          >
-            <span className="map-select-label">Show</span>
-            {(["auto", "dots", "hex"] as const).map((m) => (
-              <button
-                key={m}
-                type="button"
-                className={`map-select-btn ${effectiveRenderMode === m ? "active" : ""}`}
-                disabled={renderModeLocked}
-                onClick={() => setRenderMode(m)}
-              >
-                {m === "auto" ? "Auto" : m === "dots" ? "Dots" : "Hexes"}
-              </button>
-            ))}
-          </div>
-          {/* Hex-density slider — present whenever the hex choropleth is the
-              view (zoomed out in Auto, or pinned to Hexes at any zoom; never
-              during a Genie answer). Each position is an absolute H3
-              resolution (5 coarse → 9 fine), so every notch visibly re-bins the
-              grid. "Auto" returns to the per-zoom default. */}
-          {!genieActive && (effectiveRenderMode === "hex" || (effectiveRenderMode === "auto" && !dotsVisible)) && (
-            <div className="map-density" title="Set the hex size. Coarser = bigger regions, finer = smaller blocks. Auto follows the zoom level.">
-              <span className="map-density-label">Hex density</span>
-              <span className="map-density-end">coarser</span>
-              <input
-                type="range"
-                min={HEX_RES_MIN}
-                max={HEX_RES_MAX}
-                step={1}
-                value={resolution}
-                onChange={(e) => setHexResOverride(Number(e.target.value))}
-                aria-label="Hex density"
-              />
-              <span className="map-density-end">finer</span>
-              {/* Persistent "Auto" toggle. Rendered whether or not a level is
-                  pinned so the slider track doesn't reflow when it appears.
-                  Highlighted (is-on) while the hex size follows the zoom; muted
-                  but clickable once the user has pinned a level, where clicking
-                  it returns to the per-zoom default. */}
-              <button
-                type="button"
-                className={`map-density-reset${hexResOverride === null ? " is-on" : ""}`}
-                onClick={() => setHexResOverride(null)}
-                aria-pressed={hexResOverride === null}
-                title={hexResOverride === null
-                  ? "On — hex size follows the zoom level"
-                  : "Back to the automatic size for this zoom"}
-              >
-                Auto
-              </button>
-              {/* Live readout of the resolution the slider currently maps to, so
-                  the hex size on the map is legible. "finest"/"coarsest" marks the
-                  ends of the available range (res 5/9). */}
-              <span className="map-density-readout" title="Current hex size">
-                {hexResReadout(resolution)}
-              </span>
-            </div>
-          )}
-          {/* Honesty guardrail: when the viewport's true customer count
-              exceeds the /points cap, say so instead of silently truncating —
-              seeing 15,000 dots with no count reads as "that's everyone". */}
-          {pointsSampled && (
-            <div className="map-sample-pill" title="Zoom in or narrow filters to see every customer in view">
-              Showing {fmtNum(pointsCache.rows.length)} of {fmtNum(pointsTotal)}
-            </div>
-          )}
-          {/* While a draw tool is armed (from the Focus group panel), show a
-              hint + a way to cancel right on the map. */}
-          {selectTool && (
-            <div className="map-select-bar">
-              <span className="map-select-label">Drawing — drag on the map to select {dotsVisible ? "customers" : "region"}</span>
-              <button type="button" className="map-select-clear" onClick={clearSelection}>Cancel</button>
-            </div>
-          )}
-        </div>
+        <MapToolbar
+          layerId={layerId}
+          setLayerId={setLayerId}
+          layer={layer}
+          grain={grain}
+          setGrain={setGrain}
+          preSnapGrainRef={preSnapGrainRef}
+          complaintTheme={complaintTheme}
+          setComplaintTheme={setComplaintTheme}
+          programId={programId}
+          setProgramId={setProgramId}
+          programs={programs}
+          baseCellsLoading={baseCellsLoading}
+          pointsLoading={pointsLoading}
+          programCellsLoading={programCellsLoading}
+          activeCellsLoading={activeCellsLoading}
+          pointsError={pointsError}
+          renderModeLocked={renderModeLocked}
+          effectiveRenderMode={effectiveRenderMode}
+          setRenderMode={setRenderMode}
+          genieActive={genieActive}
+          dotsVisible={dotsVisible}
+          resolution={resolution}
+          hexResOverride={hexResOverride}
+          setHexResOverride={setHexResOverride}
+          pointsSampled={pointsSampled}
+          pointsShown={pointsCache.dots.n}
+          pointsTotal={pointsTotal}
+          territoryStatus={territoryStatus}
+          selectTool={selectTool}
+          clearSelection={clearSelection}
+        />
 
         {/* Grain-spread note: transient, dismissible. Shown only in the
             hex tier when a Customer-grain selection lit hexes beyond the drawn
@@ -2461,6 +1828,13 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
               onClick={() => setSpreadNoteDismissed(true)}
               aria-label="Dismiss"
             >×</button>
+          </div>
+        )}
+
+        {focusNote !== null && (
+          <div className="map-spread-note" role="status">
+            <span>{focusNote}</span>
+            <button type="button" className="map-spread-note-dismiss" onClick={() => setFocusNote(null)} aria-label="Dismiss">×</button>
           </div>
         )}
 
@@ -2510,10 +1884,13 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
           </div>
         )}
 
+        <BasemapControls avail={basemap} layer={shownLayer} onLayer={setMapLayer} />
+
         <Map
           ref={mapRef}
           initialViewState={INITIAL_VIEW}
-          mapStyle={BASEMAP}
+          mapStyle={mapStyle}
+          attributionControl={false}
           onMove={onMove}
           onMoveEnd={onMoveEnd}
           onLoad={onLoad}
@@ -2533,7 +1910,11 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
           style={{ width: "100%", height: "100%" }}
         >
           <NavigationControl position="top-right" showCompass={false} />
-          <ScaleControl position="bottom-right" unit="imperial" />
+          {/* Credits and scale along the bottom-left, under the legend: the
+              bottom-right is the Ask the Map panel's. The credits must stay
+              visible (OpenStreetMap's license). */}
+          <AttributionControl position="bottom-left" compact={false} />
+          <ScaleControl position="bottom-left" unit="imperial" />
           {/* Value choropleth — each H3 hexagon shaded by the active lens's
               real metric value on the fixed legend scale. This is the
               zoomed-out view; it sits under the deck.gl dots (interleaved
@@ -2571,8 +1952,9 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
               <Layer
                 id="cells-selected"
                 type="line"
-                filter={selectedCell ? ["==", ["get", "h3_index"], selectedCell] : ["==", ["get", "h3_index"], "__none__"]}
-                paint={{ "line-color": "#4f8ff7", "line-width": 2.5 }}
+                filter={selectedCell && !dotsVisible ? ["==", ["get", "h3_index"], selectedCell] : ["==", ["get", "h3_index"], "__none__"]}
+                paint={{ "line-color": "#4f8ff7", "line-width": 2.5,
+                  "line-opacity": effectiveRenderMode === "hex" ? 1 : ["step", ["zoom"], 1, DOTS_FADE_START, 0] }}
               />
               {/* Outline every hex inside a box/lasso region selection. */}
               <Layer
@@ -2592,16 +1974,20 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
               <Layer
                 id="cells-cohort-outline"
                 type="line"
-                filter={cohortCellsReady
+                filter={cohortCellsReady && !dotsVisible
                   ? [">=", ["to-number", ["coalesce", ["get", "n_customers"], 0]], MIN_CUSTOMERS_FOR_COLOR]
                   : ["==", ["get", "h3_index"], "__none__"]}
-                paint={{ "line-color": "#4f8ff7", "line-width": 1.2, "line-opacity": COHORT_OUTLINE_OPACITY }}
+                // Off from the dots' zoom on the live (GPU) zoom, so it never
+                // lingers over dots mid-gesture; pinned to Hexes it stays.
+                paint={{ "line-color": "#4f8ff7", "line-width": 1.2,
+                  "line-opacity": effectiveRenderMode === "hex"
+                    ? COHORT_OUTLINE_OPACITY
+                    : ["step", ["zoom"], COHORT_OUTLINE_OPACITY, DOTS_FADE_START, 0] }}
               />
             </Source>
           )}
           {/* pickingRadius: the meters-based dot radius (see CUSTOMER_DOT_RADIUS_METERS)
-              clamps to its 1.5px min at zoom ~12-13, versus the old fixed-pixel
-              dots which always rendered 4-8px — a few pixels of picking slack
+              clamps to its 1.5px min at zoom ~12-13, so a few pixels of picking slack
               keeps dot clicks reliable at that zoom without changing the
               rendered (visual) size. */}
           {/* getCursor: deck.gl overwrites the canvas cursor on every pointermove,
@@ -2624,6 +2010,7 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
           grain={grain}
           minVal={minVal}
           maxVal={maxVal}
+          maxClamped={maxClamped}
           unmappedPct={unmappedPct}
           program={programMode && dotsVisible ? {
             derComparison, derLabel, counts: programCounts,
@@ -2641,100 +2028,19 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
           } : null}
         />
 
-        <div className={`map-chat ${chatOpen ? "open" : "collapsed"}`}>
-            <div
-              className="map-chat-header"
-              onClick={() => setChatOpen((o) => !o)}
-              role="button"
-              title={chatOpen ? "Collapse chat" : "Expand chat"}
-            >
-              <span className="map-chat-title"><span className="ask-map-spark">✦</span> Ask the map</span>
-              <div className="map-chat-header-actions">
-                {genieTurns.length > 0 && (
-                  <button
-                    type="button"
-                    className="map-chat-reset"
-                    onClick={(e) => { e.stopPropagation(); resetGenie(); }}
-                    title="Clear the conversation"
-                  >
-                    Clear
-                  </button>
-                )}
-                <span className="map-chat-chevron">{chatOpen ? "▾" : "▸"}</span>
-              </div>
-            </div>
-
-            {chatOpen && (
-              <div className="map-chat-body" ref={chatBodyRef}>
-                {genieTurns.length === 0 ? (
-                  <div className="map-chat-empty">
-                    <div className="map-chat-empty-hint">
-                      {focusActive
-                        ? "Your focus group is the default scope — ask about them, or say “vs the whole territory” to compare."
-                        : "Ask about the whole territory — or build a focus group (hex, draw, filters) and ask about just them."}
-                    </div>
-                    <div className="chat-suggestions">
-                      {ASK_MAP_EXAMPLES.map((q) => (
-                        <button
-                          key={q}
-                          type="button"
-                          className="chat-suggestion"
-                          disabled={asking}
-                          onClick={() => submitAsk(q)}
-                        >
-                          {q}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  genieTurns.map((t) => (
-                    <div key={t.id} className="chat-turn">
-                      <div className="chat-q">{t.question}</div>
-                      <div className="chat-a">
-                        {t.status === "thinking" && (
-                          <div className="chat-thinking">
-                            <span className="chat-dots"><i /><i /><i /></span>
-                            Querying the lakehouse… {askElapsed}s
-                          </div>
-                        )}
-                        {t.status === "error" && <div className="chat-err">{t.error}</div>}
-                        {t.status === "done" && <ChatAnswer turn={t} />}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-
-            {/* Scope is conversational: answers default to the focus group when
-                one is set, but you can just ask "…vs the whole territory" or
-                about anything else and Genie adapts. No mode toggle. */}
-            <div
-              className="map-chat-scope"
-              title={focusActive
-                ? "Answers default to your focus group. Ask “vs the whole territory” (or anything broader) and Genie will adapt."
-                : "Pick a focus group (hex / draw / attributes) to make it the default scope for your questions."}
-            >
-              <span className={`context-dot ${focusActive ? "selection" : "viewport"}`} />
-              {focusActive
-                ? "Answers focus on your group"
-                : "Answers cover the whole territory"}
-            </div>
-
-            {/* The chat bar is always visible (even collapsed) so you can ask
-                without expanding the panel first; the conversation history is what
-                the header toggle shows/hides. */}
-            <form className="map-chat-input" onSubmit={(e) => { e.preventDefault(); submitAsk(); }}>
-              <input
-                placeholder={genieTurns.length ? "Ask a follow-up…" : "e.g. customers who complain about high bills"}
-                value={askInput}
-                onChange={(e) => setAskInput(e.target.value)}
-                disabled={asking}
-              />
-              <button type="submit" disabled={asking || !askInput.trim()}>{asking ? `…${askElapsed}s` : "Ask"}</button>
-            </form>
-        </div>
+        <MapChat
+          chatOpen={chatOpen}
+          setChatOpen={setChatOpen}
+          chatBodyRef={chatBodyRef}
+          genieTurns={genieTurns}
+          resetGenie={resetGenie}
+          focusActive={focusActive}
+          askInput={askInput}
+          setAskInput={setAskInput}
+          asking={asking}
+          askElapsed={askElapsed}
+          submitAsk={submitAsk}
+        />
       </div>
 
       {drillSubject?.kind === "premise" ? (
@@ -2780,850 +2086,41 @@ function ExplorerMapInner({ onJumpToSubject, focus, visible = true }: {
           right rail's footprint (same width, same column) — it's the panel that
           the rail's metrics answer to, so it takes over that space while open. */}
       {focusPanelOpen && (
-        <>
-          <div className="focus-panel-scrim" onClick={() => setFocusPanelOpen(false)} />
-          <div className="focus-panel">
-            <div className="focus-panel-head">
-              <span>Focus group</span>
-              <button type="button" className="map-chat-reset" onClick={() => setFocusPanelOpen(false)}>Done</button>
-            </div>
-
-            {focusActive && focusSummary ? (
-              <div className="focus-status active">
-                <span className="focus-status-count">
-                  {cohortReady ? (
-                    <>
-                      <strong>{fmtNum(focusSummary.cohortLocations)}</strong> of {fmtNum(focusSummary.territoryLocations)} {unitLabel(focusSummary.territoryLocations, "premise")} in focus
-                    </>
-                  ) : focusSummary.cohortLocations > 0 ? (
-                    // Provisional count while layers + summary are loading —
-                    // shown immediately for optimistic selections so the panel
-                    // isn't blank while the warehouse round-trips complete.
-                    <><strong>~{fmtNum(focusSummary.cohortLocations)}</strong> in focus (counting…)</>
-                  ) : (
-                    <>Counting…</>
-                  )}
-                </span>
-                <div className="focus-status-actions">
-                  {/* Frame focus lives on the top bar now — no need to
-                      duplicate it here. */}
-                  <button type="button" className="focus-chip-btn focus-chip-clear" onClick={clearFocus} title="Clear the focus group">Clear</button>
-                </div>
-              </div>
-            ) : nActiveFilters > 0 ? (
-              <div className="focus-status empty">
-                No focus group yet — your {nActiveFilters} attribute filter{nActiveFilters > 1 ? "s" : ""} {nActiveFilters > 1 ? "are" : "is"} slicing
-                the map live; use {nActiveFilters > 1 ? "them" : "it"} as a focus group below, or{" "}
-                <button type="button" className="focus-chip-btn focus-chip-clear" onClick={() => setFilters(emptyFilterState())}>clear {nActiveFilters > 1 ? "them" : "it"}</button>.
-              </div>
-            ) : (
-              <div className="focus-status empty">No focus group yet — define one with any method below.</div>
-            )}
-
-            <div className="focus-section">
-              <div className="focus-section-label">① Describe in words</div>
-              <form className="focus-ask" onSubmit={(e) => { e.preventDefault(); submitAsk(); setFocusPanelOpen(false); }}>
-                <input
-                  placeholder={genieTurns.length ? "Ask a follow-up…" : "e.g. customers who complain about high bills"}
-                  value={askInput}
-                  onChange={(e) => setAskInput(e.target.value)}
-                  disabled={asking}
-                />
-                <button type="submit" disabled={asking || !askInput.trim()}>{asking ? `…${askElapsed}s` : "Ask"}</button>
-              </form>
-            </div>
-
-            <div className="focus-section">
-              <div className="focus-section-label">
-                ② Pick attributes
-                {nActiveFilters > 0 && (
-                  <button type="button" className="map-chat-reset" onClick={() => setFilters(emptyFilterState())}>Clear all</button>
-                )}
-              </div>
-              <FilterGroup
-                label="Customer class"
-                options={CUSTOMER_CLASS_OPTIONS}
-                selected={filters.customerClass}
-                onToggle={(v) => setFilters((f) => ({ ...f, customerClass: togglePartition(f.customerClass, v) }))}
-              />
-              <FilterGroup
-                label="Usage vs peers"
-                options={USAGE_BAND_OPTIONS}
-                selected={filters.usageBand}
-                onToggle={(v) => setFilters((f) => ({ ...f, usageBand: togglePartition(f.usageBand, v) }))}
-              />
-              <FilterGroup
-                label="Engagement"
-                options={ENGAGEMENT_OPTIONS}
-                selected={filters.engagement}
-                onToggle={(v) => setFilters((f) => ({ ...f, engagement: togglePartition(f.engagement, v) }))}
-              />
-              <FilterGroup
-                label="Issue flags (any)"
-                options={ISSUE_FLAG_OPTIONS}
-                selected={filters.issueFlags}
-                onToggle={(v) => setFilters((f) => ({ ...f, issueFlags: toggleSet(f.issueFlags, v) }))}
-              />
-              <div className="focus-hint-sm">Add a flag to require it — none = no restriction.</div>
-              <button
-                type="button"
-                className="context-btn primary focus-apply"
-                onClick={applyFiltersAsFocus}
-                disabled={nActiveFilters === 0}
-                title="Make these attributes your focus group"
-              >
-                Use {nActiveFilters ? `${nActiveFilters} attribute${nActiveFilters > 1 ? "s" : ""}` : "attributes"} as focus group
-              </button>
-            </div>
-
-            <div className="focus-section">
-              <div className="focus-section-label">③ Draw on map</div>
-              <div className="focus-draw">
-                <button
-                  type="button"
-                  className={`map-select-btn ${selectTool === "box" ? "active" : ""}`}
-                  onClick={() => { setSelectTool("box"); setFocusPanelOpen(false); }}
-                >
-                  ▭ Box
-                </button>
-                <button
-                  type="button"
-                  className={`map-select-btn ${selectTool === "lasso" ? "active" : ""}`}
-                  onClick={() => { setSelectTool("lasso"); setFocusPanelOpen(false); }}
-                >
-                  ◯ Lasso
-                </button>
-                {(selectionPoly || selectTool) && (
-                  <button type="button" className="map-select-clear" onClick={clearSelection}>Clear shape</button>
-                )}
-              </div>
-              <div className="focus-hint-sm">{dotsVisible ? "Then drag on the map to select customers." : "Then drag on the map to select this region's hexes."}</div>
-            </div>
-          </div>
-        </>
+        <FocusGroupBuilder
+          setFocusPanelOpen={setFocusPanelOpen}
+          focusActive={focusActive}
+          focusSummary={focusSummary}
+          cohortReady={cohortReady}
+          focusLabel={focusLabel}
+          clearFocus={clearFocusGroup}
+          savedStateAvailable={savedStateAvailable}
+          canSaveGroup={canSaveGroup}
+          currentSaveable={currentSaveable}
+          savingGroup={savingGroup}
+          setSavingGroup={setSavingGroup}
+          saveCurrentGroup={saveCurrentGroup}
+          activeLoadedGroup={activeLoadedGroup}
+          focusGroups={focusGroups}
+          groupNote={groupNote}
+          loadFocusGroup={loadFocusGroup}
+          filters={filters}
+          setFilters={setFilters}
+          nActiveFilters={nActiveFilters}
+          applyFiltersAsFocus={applyFiltersAsFocus}
+          genieTurns={genieTurns}
+          askInput={askInput}
+          setAskInput={setAskInput}
+          asking={asking}
+          askElapsed={askElapsed}
+          submitAsk={submitAsk}
+          selectTool={selectTool}
+          setSelectTool={setSelectTool}
+          selectionPoly={selectionPoly}
+          clearSelection={clearSelection}
+          dotsVisible={dotsVisible}
+        />
       )}
     </div>
     </div>
   );
 }
-
-// ────────────────────────────────────────────────────────────────────
-// Legend
-// ────────────────────────────────────────────────────────────────────
-
-interface ProgramLegend {
-  derComparison: boolean;
-  derLabel: string | null;
-  counts: { enrolledDetected: number; detectedOnly: number; enrolledOnly: number; neither: number };
-}
-
-function MapLegend({ layer, grain, minVal, maxVal, unmappedPct, program, dots, live }: {
-  layer: LayerSpec; grain: Grain; minVal: number; maxVal: number; unmappedPct?: number; program?: ProgramLegend | null;
-  // When dots are the view (non-program), they're colored per-customer by the
-  // active metric — so the legend shows that metric's own scale, not the hex
-  // choropleth rate. `attention` flags the composite-score fallback.
-  dots?: { label: string; unit: string; min: number; max: number; reversed: boolean; attention: boolean } | null;
-  // Active outages (live) layer: red = currently out, amber = critical-care out,
-  // orange marker = open incident. Counts are for the current viewport.
-  live?: { dotsVisible: boolean; outInView: number; incidents: number } | null;
-}) {
-  if (live) {
-    return (
-      <div className="map-legend">
-        <div className="map-legend-title">
-          {layer.label}
-          <span className="map-legend-sub"> · real-time OMS snapshot</span>
-        </div>
-        {live.dotsVisible ? (
-          <div className="map-legend-adoption">
-            <div className="legend-adopt-row">
-              <span className="legend-swatch" style={{ background: "#ef4444" }} />
-              <span className="legend-adopt-label">Currently out of power</span>
-              <span className="legend-adopt-count">{fmtNum(live.outInView)}</span>
-            </div>
-            <div className="legend-adopt-row">
-              <span className="legend-swatch" style={{ background: "#ffcd28" }} />
-              <span className="legend-adopt-label">Critical-care · priority restore</span>
-              <span className="legend-adopt-count" />
-            </div>
-            <div className="legend-adopt-row">
-              <span className="legend-swatch" style={{ background: "#f97316" }} />
-              <span className="legend-adopt-label">Open incident (marker)</span>
-              <span className="legend-adopt-count">{fmtNum(live.incidents)}</span>
-            </div>
-          </div>
-        ) : (
-          <>
-            <div className="legend-bar" style={{ background: `linear-gradient(to right, ${NUMERIC_LEGEND_GRADIENT})` }} />
-            <div className="legend-axis">
-              <span>{fmtNum(minVal, 0)}%</span>
-              <span>{fmtNum(maxVal, 0)}% out</span>
-            </div>
-            <div className="map-legend-foot">{fmtNum(live.incidents)} open incidents</div>
-          </>
-        )}
-      </div>
-    );
-  }
-  if (dots && !program) {
-    const gradient = dots.reversed ? NUMERIC_LEGEND_GRADIENT_REVERSED : NUMERIC_LEGEND_GRADIENT;
-    return (
-      <div className="map-legend">
-        <div className="map-legend-title">
-          {dots.label}
-          <span className="map-legend-sub"> · {dots.attention ? "composite score" : grain === "premise" && (layer.supportedGrains ?? ['premise', 'customer']).includes('premise') ? "per premise · 90d" : "per customer · 90d"}</span>
-        </div>
-        <div className="legend-bar" style={{ background: `linear-gradient(to right, ${gradient})` }} />
-        <div className="legend-axis">
-          {dots.attention
-            ? (<><span>Routine</span><span>Needs attention</span></>)
-            : (<><span>{fmtNum(dots.min, 0)}{dots.unit}</span><span>{fmtNum(dots.max, 0)}{dots.unit}</span></>)}
-        </div>
-      </div>
-    );
-  }
-  // Program-adoption lens (dots showing): adoption is binary, so the legend is
-  // categorical — not a gradient. When the program has a DER signal we also
-  // show the enrolled-vs-detected discrepancy categories.
-  if (program) {
-    const der = program.derLabel || "device";
-    const c = program.counts;
-    // Every row leads with the enrollment state (Enrolled / Not enrolled) so
-    // the two "Enrolled ·" rows group above the two "Not enrolled ·" rows and
-    // read in parallel — the device-signal clause is always second.
-    const chips = program.derComparison
-      ? [
-          { color: PROGRAM_ADOPTION_PALETTE.enrolledDetected, label: `Enrolled · ${der} detected`,       n: c.enrolledDetected },
-          { color: PROGRAM_ADOPTION_PALETTE.enrolledOnly,     label: `Enrolled · no ${der} detected`,    n: c.enrolledOnly },
-          { color: PROGRAM_ADOPTION_PALETTE.detectedOnly,     label: `Not enrolled · ${der} detected`,   n: c.detectedOnly },
-          { color: PROGRAM_ADOPTION_PALETTE.neither,          label: `Not enrolled · no ${der} detected`, n: c.neither },
-        ]
-      : [
-          { color: PROGRAM_ADOPTION_PALETTE.enrolledDetected, label: "Enrolled", n: c.enrolledDetected + c.enrolledOnly },
-          { color: PROGRAM_ADOPTION_PALETTE.neither,          label: "Not enrolled", n: c.detectedOnly + c.neither },
-        ];
-    return (
-      <div className="map-legend">
-        <div className="map-legend-title">
-          {layer.label}
-          {program.derComparison && <span className="map-legend-sub"> · vs {der} detected</span>}
-        </div>
-        <div className="map-legend-adoption">
-          {chips.map((ch) => (
-            <div key={ch.label} className="legend-adopt-row">
-              <span className="legend-swatch" style={{ background: ch.color }} />
-              <span className="legend-adopt-label">{ch.label}</span>
-              <span className="legend-adopt-count">{fmtNum(ch.n)}</span>
-            </div>
-          ))}
-        </div>
-        <div className="map-legend-foot">In view</div>
-      </div>
-    );
-  }
-  if (layer.kind === "categorical") {
-    const themes = Object.entries(THEME_PALETTE).filter(([k]) => k !== "none");
-    return (
-      <div className="map-legend">
-        <div className="map-legend-title">{layer.label}</div>
-        <div className="map-legend-categorical">
-          {themes.map(([key, color]) => (
-            <div key={key} className="legend-chip">
-              <span className="legend-swatch" style={{ background: color }} />
-              <span>{key.replace(/_/g, " ")}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-  const gradient = layer.kind === "numeric_reversed"
-    ? NUMERIC_LEGEND_GRADIENT_REVERSED
-    : NUMERIC_LEGEND_GRADIENT;
-  // A "rate per X" metric (unitNote set) reads the unit once in the title and
-  // shows bare axis numbers — so we don’t repeat e.g. "/1K (90d)" on every tick.
-  const axisUnit = layer.unitNote ? "" : layer.unit;
-  // Complaint volume re-grains at premise grain — reflect that in the unit note.
-  const effectiveUnitNote = (layer.id === "complaints_per_1k" && grain === "premise")
-    ? "per 1,000 premises · 90d"
-    : layer.unitNote;
-  // Bucket-2 layers (customer-native, no premise truth): their supportedGrains
-  // locks them to customer, so this note only appears in edge-case races. Keep it
-  // as a backstop.
-  const showCustomerAttributedNote = layer.customerAttributed && grain !== "customer";
-  // Complaint volume at premise grain: ~35% of complaints have no premise_id.
-  // Show the live fraction so the legend is honest about coverage.
-  const showUnmappedNote = layer.id === "complaints_per_1k" && grain === "premise" && (unmappedPct ?? 0) > 0;
-  return (
-    <div className="map-legend">
-      <div className="map-legend-title">
-        {layer.label}
-        {effectiveUnitNote && <span className="map-legend-sub"> · {effectiveUnitNote}</span>}
-      </div>
-      <div className="legend-bar" style={{ background: `linear-gradient(to right, ${gradient})` }} />
-      <div className="legend-axis">
-        <span>{fmtNum(minVal, 1)}{axisUnit}</span>
-        <span>{fmtNum(maxVal, 1)}{axisUnit}</span>
-      </div>
-      {showCustomerAttributedNote && (
-        <div className="map-legend-foot">Always per customer — complaints aren’t re-scoped to {grain === "premise" ? "premises" : "accounts"}</div>
-      )}
-      {showUnmappedNote && (
-        <div className="map-legend-foot">~{unmappedPct}% of complaints in view couldn’t be pinned to a specific address</div>
-      )}
-    </div>
-  );
-}
-
-// ────────────────────────────────────────────────────────────────────
-// KPI strip — viewport-reactive scorecard for the active context
-// ────────────────────────────────────────────────────────────────────
-
-type KpiTone = "good" | "warn" | "bad" | "neutral";
-
-// Threshold-based tone so the strip reads the *meaning* of each number rather
-// than painting a fixed color regardless of value. Red is reserved for
-// genuinely bad numbers; healthy slices read green, so a CCO looking at a good
-// neighborhood doesn't see a wall of alarm. Thresholds are bracketed around
-// the territory-wide averages (payment stress ≈27%, dissatisfaction ≈18%,
-// digital adoption ≈36, outage ≈96 min/cust) so the macro view lands in amber
-// and individual areas swing green↔red as they actually differ.
-
-// Higher value = worse (payment stress, dissatisfaction, outage minutes).
-function toneHigherWorse(v: number, goodMax: number, badMin: number): KpiTone {
-  if (v <= goodMax) return "good";
-  if (v >= badMin) return "bad";
-  return "warn";
-}
-// Higher value = better (digital adoption).
-function toneHigherBetter(v: number, goodMin: number, badMax: number): KpiTone {
-  if (v >= goodMin) return "good";
-  if (v <= badMax) return "bad";
-  return "warn";
-}
-
-
-// Collapsible card used to stack the inspector's many sections. Each remembers
-// its own open state so the user can tailor the rail to what they care about.
-function Section({ title, subtitle, defaultOpen = true, children }: {
-  title: string; subtitle?: string; defaultOpen?: boolean; children: ReactNode;
-}) {
-  const [open, setOpen] = useState(defaultOpen);
-  return (
-    <div className="card cell-drill-section inspector-section">
-      <button type="button" className="inspector-section-head" onClick={() => setOpen((o) => !o)}>
-        <span className="inspector-section-title">
-          {title}{subtitle && <span className="inspector-section-sub"> · {subtitle}</span>}
-        </span>
-        <span className="inspector-section-chevron">{open ? "▾" : "▸"}</span>
-      </button>
-      {open && <div className="inspector-section-body">{children}</div>}
-    </div>
-  );
-}
-
-// A categorical breakdown rendered as labeled proportion bars.
-function DistBars({ label, items, total }: {
-  label: string; items: { label: string; n: number }[]; total: number;
-}) {
-  return (
-    <div className="dist-group">
-      <div className="dist-group-label">{label}</div>
-      {items.map((it) => {
-        const pct = total ? Math.round((it.n / total) * 100) : 0;
-        return (
-          <div key={it.label} className="dist-row">
-            <div className="dist-name">{it.label}</div>
-            <div className="dist-track"><span className="dist-fill" style={{ width: `${pct}%` }} /></div>
-            <div className="dist-pct">{pct}%</div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-// Server-enriched group analytics from /api/genie/group — counts, issue mix,
-// segment mix, demographics, property, and load for the focus group. Computed
-// entirely server-side (by session cohort or territory), so it needs no loaded
-// dots and works at any zoom.
-interface GroupDistBucket { bucket: string; n: number; }
-interface GroupSampleRow {
-  account_number: string;
-  premise_number: string;
-  customer_class: string;
-  engagement_tier: string;
-  usage_band: string;
-  payment_stressed_flag: boolean;
-  churn_risk_band: string;
-  critical_care_flag: boolean;
-  recent_complaint_count_90d: number;
-  recent_outage_minutes_90d: number;
-  // The owning party of this row's premise, if any (bridge_premise_owner).
-  owner_number: string | null;
-  owner_display_name: string | null;
-}
-interface GroupAnalytics {
-  n: number;
-  total?: number;
-  // Same cohort at customer grain — `total` is service
-  // locations (the default unit); this collapses multi-site customers to one.
-  distinctCustomers?: number;
-  // Same cohort at owner grain — a chain or landlord's premises
-  // collapse to one owner.
-  distinctOwners?: number;
-  residential?: number;
-  commercial?: number;
-  truncated: boolean;
-  issues?: {
-    payment_stressed: number; churn_high: number; critical_care: number;
-    liheap: number; complaints_2plus: number; heavy_outages: number;
-    total_complaints_90d: number; avg_digital_adoption: number; avg_outage_min: number;
-  };
-  load: { groupKwh: number | null; territoryKwh: number | null; groupPeerP75: number | null };
-  distributions: Record<string, GroupDistBucket[]>;
-  themes?: { sub_category: string; n: number }[];
-  sample?: GroupSampleRow[];
-}
-
-// Human-readable label for a raw distribution bucket value.
-function prettyBucket(s: string): string {
-  if (!s || s === "Unknown") return "Unknown";
-  if (/^(under|over)_\d+k$/.test(s)) { const [p, a] = s.split("_"); return `${p === "under" ? "Under" : "Over"} $${a}`; }
-  if (/^\d+k_\d+k$/.test(s)) return `$${s.replace("_", "–")}`;   // 25k_50k → $25k–50k
-  if (/^\d+_plus$/.test(s)) return s.replace("_plus", "+");      // 65_plus → 65+
-  if (/^\d+_\d+$/.test(s)) return s.replace("_", "–");           // 35_44 → 35–44
-  let out = s.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2"); // snake + camel → spaced
-  if (/^[a-z]+$/.test(s)) out = out.charAt(0).toUpperCase() + out.slice(1); // high → High
-  return out;
-}
-
-// A server distribution rendered as proportion bars (prettified labels). Hidden
-// when the dimension is empty.
-function ServerDist({ label, buckets, total }: { label: string; buckets?: GroupDistBucket[]; total: number }) {
-  if (!buckets || buckets.length === 0) return null;
-  return <DistBars label={label} items={buckets.map((b) => ({ label: prettyBucket(b.bucket), n: b.n }))} total={total} />;
-}
-
-// ────────────────────────────────────────────────────────────────────
-// FocusPanel — the single right-rail panel. It ALWAYS reflects the focus group:
-// the chosen cohort (hex / draw / attributes / words, via focus_set) or, by
-// default, the whole service territory. Driven entirely by server analytics
-// keyed on the session cohort, so it works at any zoom with no loaded dots.
-// ────────────────────────────────────────────────────────────────────
-function FocusPanel({
-  data, loading, focusActive, label, grain, onSelectCustomer, onSelectPremise, program,
-}: {
-  // Group analytics + loading come from the parent's useGroupAnalytics, the same
-  // source feeding the top context bar — so the count reveals in lockstep here.
-  data: GroupAnalytics | null;
-  loading: boolean;
-  focusActive: boolean;
-  label: string | null;
-  // The master grain from the top-level selector — drives the headline and
-  // which subject a rail row drills into.
-  grain: Grain;
-  onSelectCustomer: (id: string) => void;
-  onSelectPremise: (premiseNumber: string) => void;
-  program?: { programId: string; derLabel: string | null } | null;
-}) {
-  const eyebrow = focusActive ? (label || "Focus group") : "Service territory";
-
-  if (!data) {
-    return (
-      <aside className="cell-drill empty">
-        {loading ? (
-          <div className="empty-state loading">
-            <span className="rail-spinner" />
-            Loading metrics…
-          </div>
-        ) : (
-          <div className="empty-state">No metrics available.</div>
-        )}
-      </aside>
-    );
-  }
-
-  const n = data.n || 0;
-  const total = data.total ?? n;
-  const distinctCustomers = data.distinctCustomers ?? total;
-  // Headline follows the master grain. Account grain maps to distinctCustomers
-  // (accounts ≈ customers in the current analytics model; a dedicated
-  // distinctAccounts from the server can be added when needed).
-  const primaryCount = grain === "customer" ? distinctCustomers : total;
-  // Secondary line: show premise count when grain isn't premise and it diverges.
-  const secondaryCount = total;
-  const secondaryUnit: CountUnit = "premise";
-  const grainUnit: CountUnit = grain === "customer" ? "customer" : "premise";
-  // Multi-highlight hint: shown when Customer grain lights >1 premise so the
-  // user who wanted a single location knows to switch grain.
-  const showGrainHint = focusActive && grain === "customer" && distinctCustomers < total;
-  const iss = data.issues;
-  const pct = (c: number) => (n > 0 ? Math.round((c / n) * 100) : 0);
-
-  const vitals: { label: string; value: string; tone: KpiTone }[] = iss ? [
-    { label: "Digital adoption", value: `${fmtNum(iss.avg_digital_adoption, 0)}/100`, tone: toneHigherBetter(iss.avg_digital_adoption, 55, 35) },
-    { label: "Outage min/cust",  value: fmtNum(iss.avg_outage_min, 0),                tone: toneHigherWorse(iss.avg_outage_min, 45, 120) },
-    { label: "Complaints 90d",   value: fmtNum(iss.total_complaints_90d, 0),          tone: "neutral" },
-  ] : [];
-
-  const issueRows = iss ? [
-    { label: "Payment stress",  count: iss.payment_stressed, tone: toneHigherWorse(pct(iss.payment_stressed), 18, 35) },
-    { label: "Dissatisfied",    count: iss.churn_high,       tone: toneHigherWorse(pct(iss.churn_high), 12, 25) },
-    { label: "Critical care",   count: iss.critical_care,    tone: "neutral" as KpiTone },
-    { label: "LIHEAP-eligible", count: iss.liheap,           tone: "neutral" as KpiTone },
-    { label: "≥2 complaints",   count: iss.complaints_2plus, tone: toneHigherWorse(pct(iss.complaints_2plus), 10, 25) },
-    { label: "Heavy outages",   count: iss.heavy_outages,    tone: toneHigherWorse(pct(iss.heavy_outages), 10, 25) },
-  ] : [];
-
-  const d = data.distributions;
-  const loadKwh = data.load.groupKwh;
-  const terrKwh = data.load.territoryKwh;
-  const peerP75 = data.load.groupPeerP75;
-  const loadChip = loadKwh != null && terrKwh != null
-    ? `${loadKwh >= terrKwh ? "+" : "−"}${fmtNum(Math.abs(loadKwh - terrKwh))} kWh vs territory` : "";
-  const peerPct = loadKwh != null && peerP75 != null && peerP75 > 0 ? Math.round((loadKwh / peerP75) * 100) : null;
-  const peerTone = peerPct == null ? "neutral" : peerPct > 110 ? "bad" : peerPct < 90 ? "good" : "neutral";
-  const sample = data.sample ?? [];
-
-  return (
-    <aside className={`cell-drill${loading ? " is-refreshing" : ""}`}>
-      <div className="cell-drill-header">
-        <div>
-          <div className="cell-drill-eyebrow">
-            {eyebrow}
-            {loading && <span className="rail-updating"><span className="rail-spinner" />Updating…</span>}
-          </div>
-          <h3>{formatUnitCount(fmtNum(primaryCount), primaryCount, grainUnit)}</h3>
-          <div className="subtle">
-            {fmtNum(data.residential ?? 0)} residential · {fmtNum(data.commercial ?? 0)} commercial
-            {data.truncated ? " · sampled" : ""}
-            {/* Show premise count as secondary when grain isn't premise and they diverge. */}
-            {grain !== "premise" && secondaryCount !== primaryCount && (
-              <> · {formatUnitCount(fmtNum(secondaryCount), secondaryCount, secondaryUnit)}</>
-            )}
-          </div>
-        </div>
-      </div>
-      {/* Grain hint: Customer grain lights every premise for the cohort's customers,
-          including locations outside any area you drew or clicked. */}
-      {showGrainHint && (
-        <div className="grain-hint">
-          {distinctCustomers === 1
-            ? <>Showing all {fmtNum(total)} premises for this customer.{" "}</>
-            : <>Customer grain: showing all {fmtNum(total)} premises for these {fmtNum(distinctCustomers)} customers — including locations outside the area you selected.{" "}</>
-          }
-          Switch to <strong>Premise</strong> grain above to focus only on the selected area.
-        </div>
-      )}
-
-      {vitals.length > 0 && (
-        <div className="group-vitals">
-          {vitals.map((it) => (
-            <div key={it.label} className="gv">
-              <div className="gv-label">{it.label}</div>
-              <div className={`gv-val tone-${it.tone}`}>{it.value}</div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {issueRows.length > 0 && (
-        <Section title="Issue mix">
-          <div className="delta-grid">
-            {issueRows.map((s) => (
-              <div key={s.label} className="delta-row">
-                <div className="delta-label">{s.label}</div>
-                <div className="delta-value">{pct(s.count)}%</div>
-                <div className={`delta-comp tone-${s.tone}`}>{fmtNum(s.count)} of {fmtNum(n)}</div>
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
-
-      {(data.themes ?? []).length > 0 && (
-        <Section title="Top complaint themes" subtitle="90d">
-          <ul className="theme-list">
-            {(data.themes ?? []).map((t) => (
-              <li key={t.sub_category}>
-                <span className="theme-name">{t.sub_category.replace(/_/g, " ")}</span>
-                <span className="theme-count">{fmtNum(t.n)}</span>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-
-      <Section title="Segment mix">
-        <ServerDist label="Customer class"       buckets={d.customer_class}  total={n} />
-        <ServerDist label="Usage vs peers"        buckets={d.usage_band}      total={n} />
-        <ServerDist label="Engagement"            buckets={d.engagement_tier} total={n} />
-        <ServerDist label="Dissatisfaction risk"  buckets={d.churn_risk_band} total={n} />
-      </Section>
-
-      {program && <ProgramSection programId={program.programId} derLabel={program.derLabel} customers={EMPTY_ROWS} onSelectCustomer={onSelectCustomer} />}
-
-      <Section title="Demographics">
-        <ServerDist label="Income band"             buckets={d.income_band}         total={n} />
-        <ServerDist label="Age (head of household)" buckets={d.age_band_hoh}         total={n} />
-        <ServerDist label="Household size"          buckets={d.household_size}       total={n} />
-        <ServerDist label="Account tenure"          buckets={d.account_tenure_band}  total={n} />
-      </Section>
-
-      <Section title="Property & load">
-        <ServerDist label="Building type"    buckets={d.building_subtype} total={n} />
-        <ServerDist label="Heating fuel"     buckets={d.heating_fuel}     total={n} />
-        <ServerDist label="Envelope quality" buckets={d.envelope_quality} total={n} />
-        <ServerDist label="Build vintage"    buckets={d.vintage}          total={n} />
-        <div className="delta-grid" style={{ marginTop: 10 }}>
-          <div className="delta-row">
-            <div className="delta-label">Avg monthly use</div>
-            <div className="delta-value">{fmtKwh(loadKwh)}</div>
-            {loadChip && <div className="delta-comp tone-neutral">{loadChip}</div>}
-          </div>
-          <div className="delta-row">
-            <div className="delta-label">Usage vs peer p75</div>
-            <div className="delta-value">{peerPct != null ? `${peerPct}%` : "—"}</div>
-            <div className={`delta-comp tone-${peerTone}`}>
-              {peerPct == null ? "—" : peerPct > 110 ? "above peers" : peerPct < 90 ? "below peers" : "in line with peers"}
-            </div>
-          </div>
-        </div>
-      </Section>
-
-      <Section
-        title={grain === "premise" ? "Premises" : "Customers"}
-        subtitle={total > sample.length ? `top ${fmtNum(sample.length)} of ${fmtNum(total)}` : fmtNum(sample.length)}
-      >
-        <ul className="cell-customer-list">
-          {sample.map((c) => (
-            <li
-              key={c.account_number}
-              className="cell-customer-row"
-              onClick={() => (grain === "premise" ? onSelectPremise(c.premise_number) : onSelectCustomer(c.account_number))}
-              title={grain === "premise" ? "Drill into this premise" : "Drill into this customer"}
-            >
-              <div className="name">Account {shortId(c.account_number)}</div>
-              <div className="meta">{c.customer_class} · {c.engagement_tier} eng · {c.usage_band} use</div>
-              <div className="badges">
-                {c.payment_stressed_flag && <span className="badge alert">Payment stress</span>}
-                {c.churn_risk_band === "high" && <span className="badge alert">Dissatisfied</span>}
-                {c.critical_care_flag && <span className="badge info">Critical care</span>}
-                {num(c.recent_complaint_count_90d) >= 2 && <span className="badge warn">{c.recent_complaint_count_90d} complaints</span>}
-                {num(c.recent_outage_minutes_90d) > 240 && <span className="badge warn">Outages</span>}
-              </div>
-            </li>
-          ))}
-        </ul>
-      </Section>
-    </aside>
-  );
-}
-
-// ────────────────────────────────────────────────────────────────────
-// Program section — shown in the group panel when a program lens is active.
-// Group-scoped adoption comes from the dots' is_enrolled/has_der flags; the
-// program-wide funnel, enrollment trend, and recommended targets come from the
-// mkt_* queries. This folds in the former standalone Marketing view.
-// ────────────────────────────────────────────────────────────────────
-
-interface ProgramKpisRow {
-  program_name: string;
-  n_enrolled_total: number; n_eligible: number; pct_adoption: number;
-  n_eligible_not_enrolled: number; total_kwh_saved: number; total_rebate_paid: number;
-}
-interface CampaignTargetRow {
-  account_number: string; service_address: string; service_city: string; county: string;
-  customer_class: string; engagement_tier: string;
-  high_user_flag: boolean; liheap_eligible: boolean; payment_stressed_flag: boolean;
-  avg_monthly_kwh_12mo: number; fit_score: number;
-}
-interface EnrollMonthlyRow { program_id: string; year_month: string; n_enrolled: number; }
-
-function ProgramSection({
-  programId, derLabel, customers, onSelectCustomer,
-}: {
-  programId: string;
-  derLabel: string | null;
-  customers: PointRow[];
-  onSelectCustomer: (id: string) => void;
-}) {
-  const params = useMemo(() => ({ program_id: sql.string(programId) }), [programId]);
-  const kpisQ = useC360Query<ProgramKpisRow>("mkt_program_kpis", params);
-  const targetsQ = useC360Query<CampaignTargetRow>("mkt_recommended_targets", params);
-  const monthlyQ = useC360Query<EnrollMonthlyRow>("mkt_enrollment_monthly", {});
-  const kpis = rows(kpisQ.data)[0];
-  const targets = rows(targetsQ.data);
-
-  // Group-scoped adoption from the dots already loaded (carry is_enrolled /
-  // has_der only when a program lens is active). Null for groups without flags.
-  const group = useMemo(() => {
-    const withFlags = customers.filter((c) => c.is_enrolled !== undefined);
-    if (withFlags.length === 0) return null;
-    let enrolled = 0, detected = 0, gap = 0;
-    for (const c of withFlags) {
-      if (c.is_enrolled) enrolled++;
-      if (c.has_der) detected++;
-      if (c.has_der && !c.is_enrolled) gap++;
-    }
-    return { n: withFlags.length, enrolled, detected, gap };
-  }, [customers]);
-
-  const trend = useMemo(() => {
-    return rows(monthlyQ.data).filter((r) => r.program_id === programId)
-      .map((r) => ({ month: r.year_month, n: num(r.n_enrolled) }))
-      .sort((a, b) => a.month.localeCompare(b.month));
-  }, [monthlyQ.data, programId]);
-
-  const det = derLabel || "target device";
-  const pct = (x: number) => (group && group.n ? Math.round((x / group.n) * 100) : 0);
-
-  return (
-    <Section title="Program" subtitle={kpis?.program_name}>
-      {group && (
-        <>
-          <div className="dist-group-label">In this group</div>
-          <div className="delta-grid">
-            <div className="delta-row">
-              <div className="delta-label">Enrolled</div>
-              <div className="delta-value">{pct(group.enrolled)}%</div>
-              <div className="delta-comp tone-neutral">{fmtNum(group.enrolled)} of {fmtNum(group.n)}</div>
-            </div>
-            <div className="delta-row">
-              <div className="delta-label">{det} detected</div>
-              <div className="delta-value">{pct(group.detected)}%</div>
-              <div className="delta-comp tone-neutral">{fmtNum(group.detected)} of {fmtNum(group.n)}</div>
-            </div>
-            <div className="delta-row">
-              <div className="delta-label">{det}, not enrolled</div>
-              <div className="delta-value">{fmtNum(group.gap)}</div>
-              <div className="delta-comp tone-bad">retargeting opportunity</div>
-            </div>
-          </div>
-        </>
-      )}
-
-      {kpis && (
-        <>
-          <div className="dist-group-label" style={{ marginTop: 10 }}>Program-wide</div>
-          <div className="delta-grid">
-            <div className="delta-row">
-              <div className="delta-label">Adoption</div>
-              <div className="delta-value">{fmtNum(kpis.pct_adoption, 1)}%</div>
-              <div className="delta-comp tone-neutral">{fmtNum(kpis.n_enrolled_total)} of {fmtNum(kpis.n_eligible)} eligible</div>
-            </div>
-            <div className="delta-row">
-              <div className="delta-label">Eligible, not enrolled</div>
-              <div className="delta-value">{fmtNum(kpis.n_eligible_not_enrolled)}</div>
-              <div className="delta-comp tone-neutral">addressable base</div>
-            </div>
-            <div className="delta-row">
-              <div className="delta-label">Energy saved</div>
-              <div className="delta-value">{fmtKwh(kpis.total_kwh_saved)}</div>
-              <div className="delta-comp tone-good">to date</div>
-            </div>
-          </div>
-        </>
-      )}
-
-      {trend.length > 1 && (
-        <>
-          <div className="dist-group-label" style={{ marginTop: 10 }}>Monthly enrollments</div>
-          <div style={{ width: "100%", height: 56 }}>
-            <ResponsiveContainer>
-              <LineChart data={trend}>
-                <Line type="monotone" dataKey="n" stroke="var(--accent)" strokeWidth={1.5} dot={false} />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </>
-      )}
-
-      <div className="dist-group-label" style={{ marginTop: 10 }}>Recommended targets</div>
-      {targetsQ.loading ? (
-        <div className="loading">Loading…</div>
-      ) : targets.length === 0 ? (
-        <div className="subtle">No high-fit candidates not yet enrolled.</div>
-      ) : (
-        <ul className="cell-customer-list">
-          {targets.slice(0, 10).map((t) => (
-            <li
-              key={t.account_number}
-              className="cell-customer-row"
-              onClick={() => onSelectCustomer(t.account_number)}
-              title="Drill into this customer"
-            >
-              <div className="name">Fit {t.fit_score} · {t.service_address}</div>
-              <div className="meta">
-                {localityText({ city: t.service_city, county: t.county })} · {t.customer_class} · {fmtKwh(t.avg_monthly_kwh_12mo)}/mo
-              </div>
-              <div className="badges">
-                {bool(t.high_user_flag) && <span className="badge warn">High usage</span>}
-                {bool(t.payment_stressed_flag) && <span className="badge alert">Payment stress</span>}
-                {bool(t.liheap_eligible) && <span className="badge info">LIHEAP</span>}
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Section>
-  );
-}
-
-// ────────────────────────────────────────────────────────────────────
-// Chat answer bubble — renders one Genie turn's response inside the chat:
-// a matched-customer summary, and/or a text narrative + compact result table.
-// ────────────────────────────────────────────────────────────────────
-
-function ChatAnswer({ turn }: { turn: GenieTurn }) {
-  const { text, columns, rows, customers, truncated } = turn;
-  const hasTable = !!columns && columns.length > 0 && !!rows && rows.length > 0;
-  const matched = customers && customers.length > 0;
-  // `customers` is premise-grain (one row per current premise — a multi-site
-  // commercial customer paints a dot on every site, see enrichCustomers()),
-  // so it matches the map dots and the rail headline. The distinct-customer
-  // count is derived from the same rows (not turn.count, which is Genie's raw
-  // customer_id count) so the sentence always agrees with what's on screen.
-  const premiseCount = customers?.length ?? 0;
-  const customerCount = customers ? new Set(customers.map((c) => c.customer_id)).size : 0;
-  const grainsDiverge = matched && customerCount !== premiseCount;
-  return (
-    <>
-      {matched && (
-        <div className="chat-a-text">
-          Found{truncated ? " the first" : ""}{" "}
-          <strong>{formatUnitCount(fmtNum(customerCount), customerCount, "customer")}</strong>
-          {grainsDiverge && (
-            <> across <strong>{formatUnitCount(fmtNum(premiseCount), premiseCount, "premise")}</strong></>
-          )} — highlighted on
-          the map and listed on the right. Pan/zoom or ask a follow-up to narrow further.
-        </div>
-      )}
-      {text && (
-        <div className="chat-a-text chat-a-md">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
-        </div>
-      )}
-      {hasTable && (
-        <div className="chat-table-wrap">
-          <table className="genie-answer-table">
-            <thead>
-              <tr>{columns!.map((c) => <th key={c}>{c.replace(/_/g, " ")}</th>)}</tr>
-            </thead>
-            <tbody>
-              {rows!.slice(0, 50).map((r, i) => (
-                <tr key={i}>{r.map((v, j) => <td key={j}>{v ?? "—"}</td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-          {rows!.length > 50 && <div className="chat-table-more">first 50 rows</div>}
-        </div>
-      )}
-      {!matched && !text && !hasTable && (
-        <div className="chat-a-text subtle">Genie didn't return a displayable answer. Try rephrasing.</div>
-      )}
-    </>
-  );
-}
-

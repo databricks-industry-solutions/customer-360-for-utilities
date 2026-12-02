@@ -1,8 +1,10 @@
-import { useMemo } from "react";
-import { useC360Query } from "./queryUtils";
-import { sql } from "@databricks/appkit-ui/js";
 import { shortId, type InspectorSubject } from "./PremiseInspector";
 import { rows } from "./queryUtils";
+import { useRecordRecent } from "./appState";
+import { QueryPending } from "./QueryPending";
+import { EntityUnavailable } from "./ServingNotices";
+import { PREMISE_SOURCE, useOwnerEntity } from "./hooks/usePremiseEntity";
+import { fmtDate, fmtKwh, num } from "./format";
 
 // ────────────────────────────────────────────────────────────────────
 // Owner/portfolio detail view (bridge_premise_owner edge).
@@ -10,25 +12,9 @@ import { rows } from "./queryUtils";
 // or roster row — not a navigation grain on the master selector.
 // ────────────────────────────────────────────────────────────────────
 
-// ── formatting helpers (small local copies — matches PremiseInspector.tsx's
-// own convention of not importing these from App.tsx/ExplorerMap.tsx) ──────
-
-function num(n: number | string | null | undefined): number | null {
-  if (n == null || n === "") return null;
-  const v = typeof n === "string" ? Number(n) : n;
-  return Number.isFinite(v) ? v : null;
-}
 function fmtNum(n: number | string | null | undefined): string {
   const v = num(n);
   return v == null ? "—" : Math.round(v).toLocaleString();
-}
-function fmtKwh(n: number | string | null | undefined): string {
-  const v = num(n);
-  return v == null ? "—" : `${Math.round(v).toLocaleString()} kWh`;
-}
-function fmtDate(s: string | null | undefined): string {
-  if (!s) return "—";
-  return new Date(s).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
 // ── query row shapes ────────────────────────────────────────────────
@@ -150,12 +136,13 @@ function OwnerPortfolioTable({
           className="sel-action primary"
           style={{ flex: "0 0 auto" }}
           disabled={points.length === 0}
+          data-tour="frame-portfolio"
           onClick={() => onShowAllLocations(points)}
         >
           Frame portfolio ({points.length})
         </button>
       </div>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length === 0 && <div className="empty-state">No premises on file.</div>}
       {rows.length > 0 && (
         <table>
@@ -196,13 +183,15 @@ export function OwnerDetail({
   onPivot: (subject: InspectorSubject) => void;
   onShowAllLocations: (points: { lat: number; lon: number }[]) => void;
 }) {
-  const params = useMemo(() => ({ owner_number: sql.string(ownerNumber) }), [ownerNumber]);
-  const header = useC360Query<OwnerHeaderRow>("owner_header", params);
-  const portfolio = useC360Query<OwnerPortfolioRow>("owner_portfolio", params);
+  const entity = useOwnerEntity<OwnerHeaderRow, { portfolio: OwnerPortfolioRow }>(ownerNumber);
+  const header = entity.header;
+  const portfolio = entity.panel("portfolio");
 
   const headerRows = rows(header.data);
+  useRecordRecent({ kind: "owner", ownerNumber }, header.loading ? null : headerRows[0]?.owner_number, headerRows[0]?.display_name);
 
-  if (header.loading) return <div className="loading">Loading owner…</div>;
+  if (header.loading) return <QueryPending source={PREMISE_SOURCE} lines={3} />;
+  if (header.failure) return <EntityUnavailable failure={header.failure} onRetry={header.retry} />;
   if (header.error) return <div className="error">{String(header.error)}</div>;
   if (headerRows.length === 0) return <div className="empty-state">No data</div>;
 

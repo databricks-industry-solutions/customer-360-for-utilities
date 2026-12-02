@@ -91,6 +91,7 @@ resources:
         history_months: ${var.history_months}
         outages_per_year: ${var.outages_per_year}
         llm_endpoint: ${var.llm_endpoint}
+        llm_text: ${var.llm_text}
         n_guaranteed_chains_floor: ${var.n_guaranteed_chains_floor}
         chain_fraction: ${var.chain_fraction}
         n_second_homes_floor: ${var.n_second_homes_floor}
@@ -127,8 +128,10 @@ resources:
         dsm_programs_schema: ${var.catalog}.${var.schema}
         assistance_schema: ${var.catalog}.${var.schema}
         tiger_counties_schema: ${var.catalog}.${var.schema}
+        llm_text: ${var.llm_text}
         as_of_date: ${var.as_of_date}
         history_months: ${var.history_months}
+        target_state: ${var.target_state}
 
     # ─────────────────────────────── 40_ml ──────────────────────────────
     ml_features:
@@ -149,3 +152,20 @@ resources:
       configuration:
         curated_schema: ${var.catalog}.${var.schema}
         der_adoption_schema: ${var.catalog}.${var.schema}
+
+    # ───────────────────────────── 50_serving ─────────────────────────────
+    # serving_* materialized views: the app's Lakebase contracts, synced to
+    # Postgres by the lakebase_refresh job. Its own
+    # pipeline so it never joins pipe_curated's full_refresh cycle.
+    pipe_serving:
+      name: ${bundle.name}_serving
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      channel: ${var.sdp_channel}
+      serverless: true
+      usage_policy_id: ${var.serverless_usage_policy_id}
+      tags: ${var.data_asset_tags}
+      libraries:
+        - glob: { include: ../src/50_serving/transformations/** }
+      configuration:
+        source_schema: ${var.catalog}.${var.schema}

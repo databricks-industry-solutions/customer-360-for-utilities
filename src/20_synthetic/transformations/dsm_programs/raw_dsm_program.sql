@@ -3,7 +3,7 @@
 -- structurally accurate). One row per program.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_dsm_program
-COMMENT 'DSM/EE Program Catalog. ~15 of the utility''s energy-optimization programs. PK: program_id.'
+COMMENT 'One row per energy-efficiency, demand-response or rate program the utility offers.'
 AS
 
 SELECT * FROM VALUES

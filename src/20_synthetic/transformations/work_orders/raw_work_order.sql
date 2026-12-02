@@ -34,7 +34,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_work_order (
     status != 'completed' OR completed_at IS NOT NULL
   )
 )
-COMMENT 'Work Orders synthetic fixture. One row per work order. Three fixture classes: meter_related completed orders (service_point_id + meter_id non-NULL), premise_only completed orders (service_point_id + meter_id NULL), and open orders (completed_at NULL). All timestamps within the display window. PK: work_order_id. FK: premise_id -> premises, service_point_id -> raw_service_point (nullable), meter_id -> raw_meter (nullable). Customer/account resolved as-of completed_at through hierarchy_version in the curated layer.'
+COMMENT 'One row per field work order: meter work, premise and DER inspections, connects and disconnects; completed or still open.'
 AS
 
 WITH

@@ -22,7 +22,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_der_adoption (
   CONSTRAINT fk_fda_customer FOREIGN KEY (customer_id) REFERENCES dim_customer (customer_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fda_premise  FOREIGN KEY (premise_id)  REFERENCES dim_premise  (premise_id)  NOT ENFORCED RELY
 )
-COMMENT 'DER Adoption fact - normalized per (premise, device_type). Pivoted from the wide raw der_customer table. DER is a physical install on the premise, so premise_id is the physical grain (a multi-site customer gets independent DER per site); customer_id is the durable current-customer key. Both are durable BIGINT keys.'
+COMMENT 'One row per premise per distributed energy device type (EV, PV, heat pump, smart thermostat). A customer with several sites has devices per site.'
 AS
 
 WITH base AS (

@@ -1,13 +1,12 @@
 -- Customer — a distinct customer PARTY (CIM Customer), decoupled from premise.
 -- Customer is deliberately not 1:1 with premise.
 --   • Residential premises  -> one household customer each (the customer IS the
---     customer; we do not model landlord-holds-the-meter — see design).
+--     customer; a landlord never holds the meter).
 --   • Commercial premises   -> ~20% belong to a MULTI-SITE CHAIN customer (one
 --     customer owns several sites in a county); the rest are standalone.
 --   • ~15% of residential premises additionally have a PRIOR-CUSTOMER (closed tenancy)
---     whose tenancy ended before the current customer's move-in (pre-window for
---     most, in-window for relocations and ~40% of ordinary turnover — see
---     design +, temporal-realism).
+--     whose tenancy ended before the current customer's move-in. Most end before
+--     the observation window; relocations and ~40% of ordinary turnover end inside it.
 -- The premise relationship lives in customer_account / account_premise_link /
 -- service_agreement, NOT here. Demographics describe the household at the
 -- customer's anchor premise (NULL for commercial).
@@ -18,6 +17,14 @@
 --
 -- All dates anchor to ${as_of_date} (the demo's "now"), NOT CURRENT_DATE.
 -- Determinism via hash(customer_id / census_tract, '<purpose>', seed).
+
+-- Notes:
+-- A subset of chains is promoted to the two-tier hierarchy: the chain customer
+-- becomes commercial_subsidiary and a new premise-less commercial_parent party
+-- is minted (customer_name holds its fictional org label); the rest stay
+-- commercial_chain. n_premises_owned > 1 only for chains, subsidiaries and
+-- parents. INTERNAL: the archetype column drives downstream synthesis and must
+-- be dropped before anything is exposed to demo personas.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_customer (
   CONSTRAINT non_null_customer_id EXPECT (customer_id IS NOT NULL),
@@ -31,14 +38,14 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_customer (
     OR customer_type IN ('commercial_parent','landlord_portfolio')
   )
 )
-COMMENT 'Customer — a distinct customer party (CIM Customer), decoupled from premise. Residential premises map 1:1 to a household customer; ~20% of commercial premises are grouped under a multi-site chain customer (one customer owns several sites); ~15% of residential premises also have a prior-customer whose tenancy ended before the current customer''s move-in. A subset of chains are promoted to the two-tier hierarchy: their chain customer becomes commercial_subsidiary and a new premise-less commercial_parent party is minted (customer_name holds the fictional org label); the rest remain commercial_chain. The premise relationship lives in customer_account / account_premise_link / service_agreement, not here. n_premises_owned > 1 only for chains/subsidiaries/parents. INTERNAL: the archetype column drives downstream synth behaviour and must be dropped before exposing to demo personas. PK: customer_id.'
+COMMENT 'One row per customer: a household, a business, a multi-site chain or its parent organization, or a landlord. Includes prior customers who have moved out.'
 AS
 
 -- Collapse the shared assignment map to distinct customers (chains have many
 -- premises -> one customer). The anchor premise (MIN premise_id) supplies
 -- representative demographic attributes.
--- hero_chain_ordinal: for hero-chain subsidiaries, carry the ordinal so the
--- commercial_parent row can map to a hero org name.
+-- hero_chain_ordinal: for multi-site chain subsidiaries, carry the ordinal so
+-- the commercial_parent row can map to its org name.
 WITH cust_anchor AS (
   SELECT
     current_customer_id                                              AS customer_id,
@@ -107,9 +114,9 @@ prior_customers AS (
     )
 ),
 
--- The landlord-hero party — a single new
--- business-like party who owns (but does not occupy) the 10 premises in
--- raw_landlord_portfolio. occupancy_class='Commercial' deliberately, so
+-- The landlord portfolio party: a single business-like party that owns
+-- (but does not occupy) the 10 premises in raw_landlord_portfolio.
+-- occupancy_class='Commercial' deliberately, so
 -- every existing "commercial gets no household demographics" NULL-guard
 -- below applies to it for free without adding new CASE branches.
 landlord_parties AS (
@@ -146,15 +153,15 @@ landlord_parties AS (
     CAST(NULL AS INT)                             AS year_built
 ),
 
--- commercial_parent parties — one per hero chain. Each is a premise-
--- less organisation holding its subsidiary's premises in portfolio.
+-- commercial_parent parties — one per promoted multi-site chain. Each is a
+-- premise-less organisation holding its subsidiary's premises in portfolio.
 --
--- Hero org names — generic and geography-neutral:
+-- Parent org names are generic, geography-neutral fixtures:
 --   ordinal 0 → Meridian Hospitality Group
 --   ordinal 1 → Cornerstone Retail Corp
 --   ordinal 2 → Pinnacle Services Inc
--- Long-tail heroes (ordinal wraps via hash % 3) reuse the same three names;
--- that is fine because they are distinct chains with distinct customer_ids.
+-- Chains beyond the first three reuse these names (the ordinal wraps via
+-- hash % 3). That is fine because each is a distinct chain with its own customer_id.
 parent_customers AS (
   SELECT DISTINCT
     md5(CONCAT(chain_key, '_parent_customer'))   AS customer_id,
@@ -162,11 +169,11 @@ parent_customers AS (
     'commercial_parent'                          AS customer_type,
     -- n_premises_owned for the parent = the count of premises across all
     -- subsidiary sites for this chain. COUNT(*) OVER (PARTITION BY chain_key)
-    -- over the hero-filtered set is exact: the hero-chain hash filter (WHERE
-    -- below) is deterministic on chain_key, so it keeps or drops a chain's
-    -- rows as a whole, never partially — the window therefore counts every
-    -- premise of a surviving chain. (Was a correlated per-row subquery that
-    -- re-scanned the full map table for each row — O(chains x rows) at scale.)
+    -- over the promoted-chain-filtered set is exact: the chain-promotion hash
+    -- filter (WHERE below) is deterministic on chain_key, so it keeps or drops
+    -- a chain's rows as a whole, never partially — the window therefore counts
+    -- every premise of a surviving chain. Use a window rather than a correlated
+    -- per-row subquery, which rescans the map table for every row.
     COUNT(*) OVER (PARTITION BY chain_key)       AS n_premises_owned,
     chain_key,
     hero_chain_ordinal,
@@ -203,7 +210,7 @@ draws AS (
     abs(xxhash64(census_tract,  'tract_lang',    ${random_seed})) / CAST(9223372036854775807 AS DOUBLE) AS r_tract_lang
   FROM all_customers
 ),
--- Hero org name look-up: commercial_parent rows get a fictional org label
+-- Parent org name look-up: commercial_parent rows get a fictional org label
 -- based on their hero_chain_ordinal. All other customer types get NULL.
 -- No real brand names; no geographic references.
 customer_names AS (
@@ -337,7 +344,7 @@ SELECT
   END                                                              AS language_preference,
 
   CASE
-    -- Landlord-hero premises are always rented —
+    -- Landlord-portfolio premises are always rented —
     -- the whole point of the ownership edge is a party who owns but doesn't
     -- occupy. Checked first so it wins regardless of the sqft/hash draw below.
     WHEN lp.premise_id IS NOT NULL THEN 'rent'

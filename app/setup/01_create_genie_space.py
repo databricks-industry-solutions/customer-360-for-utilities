@@ -19,10 +19,11 @@
 # MAGIC Business semantics live in structured channels Genie is designed to read
 # MAGIC (`instructions.sql_snippets.filters`, `instructions.example_question_sqls`,
 # MAGIC `benchmarks`), not bolted onto `description`. `description` stays a short
-# MAGIC human-facing blurb; `instructions.text_instructions` holds only the
-# MAGIC behavioral contract that structured channels can't express (the map's
-# MAGIC customer_id/lat-lon output contract, the MAP CONTEXT / FOCUS COHORT preamble
-# MAGIC handling, and the metric-view MEASURE() syntax rule).
+# MAGIC human-facing blurb; `instructions.text_instructions` holds only what
+# MAGIC the UC table and column comments can't say (the map's customer_id/lat-lon
+# MAGIC output contract, the FOCUS COHORT preamble, the frozen as-of date, and the
+# MAGIC metric-view MEASURE() syntax). Table, column and code meanings live in
+# MAGIC the comments; don't repeat them here.
 # MAGIC
 # MAGIC Field shapes below were confirmed empirically against a live workspace
 # MAGIC (create a throwaway space, PATCH candidate shapes via `manage_genie`, export,
@@ -51,6 +52,10 @@ dbutils.widgets.text("app_name", "")
 # in resources/app.yml.
 dbutils.widgets.text("auth_mode", "sp")
 dbutils.widgets.text("viewer_grantee", "")
+# This target's space id (var.genie_space_id). When set, that exact space is
+# updated. When blank, only a space over THIS catalog.schema is adopted, never
+# another target's space in the same workspace.
+dbutils.widgets.text("space_id", "")
 
 import hashlib
 import json
@@ -85,7 +90,11 @@ def q(table: str) -> str:
 
 # COMMAND ----------
 
-DISPLAY_NAME = "Customer 360 — Ask the Map"
+# The data it reads is in the title, so targets that share a workspace each get
+# their own, distinguishable space. LEGACY_DISPLAY_NAME is the title before
+# that change; a legacy space is adopted only if its tables are this target's.
+LEGACY_DISPLAY_NAME = "Customer 360 — Ask the Map"
+DISPLAY_NAME = f"{LEGACY_DISPLAY_NAME} ({catalog}.{curated_schema})"
 
 # description is a short human-facing blurb ONLY (space-list browsing,
 # supervisor-agent routing) — everything Genie itself needs to read lives in
@@ -97,38 +106,42 @@ DESCRIPTION = (
     "'ask the map' bar, which renders the customers in each answer as dots."
 )
 
+# Everything people ask about, up to Genie's 50-object limit per space. Left
+# out: history/SCD versions, internal build steps, serving copies, ML features
+# and training sets, daily meter readings (monthly + hourly profiles cover
+# usage) and dim_agent. Adding one means dropping one.
+CURATED = [
+    # customers, premises, ownership
+    "dim_customer", "dim_account", "dim_premise", "dim_premise_h3",
+    "bridge_account_premise", "bridge_customer_account", "bridge_customer_hierarchy",
+    "bridge_premise_owner", "dim_service_point", "dim_service_agreement",
+    "dim_rate_schedule", "fact_service_event", "fact_assistance_enrollment",
+    # usage, billing, DER, programs
+    "fact_meter_readings_monthly", "fact_customer_hourly_load_profile",
+    "peer_monthly_usage_benchmark", "fact_customer_billing", "fact_payment_history",
+    "fact_der_adoption", "ml_pv_detection_predictions", "ml_ev_detection_predictions",
+    "fact_program_enrollment", "dim_program",
+    # customer experience
+    "fact_customer_complaints", "ml_complaint_risk_scores", "fact_csr_interactions",
+    "fact_survey_responses", "fact_survey_invitations", "fact_digital_engagement",
+    "fact_social_mentions", "ref_cx_targets",
+    # outages and field operations
+    "fact_outage_events", "fact_outage_customer_impact", "fact_active_outage_event",
+    "fact_active_outage_customer_impact", "fact_work_order", "dim_meter",
+    "meter_installation",
+    # the dataset's "today"
+    "curated_demo_config",
+    # metric views: preferred for aggregates (TEXT_INSTRUCTIONS)
+    "metric_usage", "metric_complaints", "metric_reliability", "metric_nps",
+    "metric_csat", "metric_fcr", "metric_dsm_uptake", "metric_relationships",
+    "metric_customer_base",
+]
 TABLES = sorted(
-    [
-        f"{catalog}.{curated_schema}.dim_customer",
-        f"{catalog}.{curated_schema}.dim_account",
-        f"{catalog}.{curated_schema}.dim_premise",
-        f"{catalog}.{curated_schema}.dim_premise_h3",
-        f"{catalog}.{curated_schema}.dim_service_point",
-        f"{catalog}.{curated_schema}.bridge_account_premise",
-        f"{catalog}.{curated_schema}.dim_service_agreement",
-        f"{catalog}.{curated_schema}.fact_customer_complaints",
-        f"{catalog}.{curated_schema}.fact_customer_billing",
-        f"{catalog}.{curated_schema}.fact_outage_customer_impact",
-        f"{catalog}.{curated_schema}.fact_outage_events",
-        f"{catalog}.{curated_schema}.fact_program_enrollment",
-        f"{catalog}.{curated_schema}.dim_program",
-        # The per-session focus cohort carrier (see FOCUS COHORT instructions).
-        f"{catalog}.{app_schema}.app_focus_set",
-        # Governed UC Metric Views — the preferred source for aggregate/KPI
-        # questions (see the metric-view rule in TEXT_INSTRUCTIONS below). Base
-        # tables above stay for row-level "who/where" questions the metric
-        # views can't answer (no customer_id/lat-lon, no per-row EXISTS).
-        f"{catalog}.{curated_schema}.metric_usage",
-        f"{catalog}.{curated_schema}.metric_complaints",
-        f"{catalog}.{curated_schema}.metric_reliability",
-        f"{catalog}.{curated_schema}.metric_nps",
-        f"{catalog}.{curated_schema}.metric_csat",
-        f"{catalog}.{curated_schema}.metric_fcr",
-        f"{catalog}.{curated_schema}.metric_dsm_uptake",
-        f"{catalog}.{curated_schema}.metric_relationships",
-        f"{catalog}.{curated_schema}.metric_customer_base",
-    ]
+    [f"{catalog}.{curated_schema}.{t}" for t in CURATED]
+    # The per-session focus cohort carrier (FOCUS COHORT instructions).
+    + [f"{catalog}.{app_schema}.app_focus_set"]
 )
+assert len(TABLES) == len(set(TABLES)) <= 50, f"{len(TABLES)} objects; Genie allows 50 per space"
 
 SAMPLE_QUESTIONS = [
     "Show me the customers who complain about high bills",
@@ -143,73 +156,36 @@ SAMPLE_QUESTIONS = [
     "Which premises had a meter swap, and how many changed occupants over the period?",
 ]
 
-# ~40 lines: only what structured channels below can't express — the map's
-# output contract, the app's conversational preambles, and the metric-view
-# syntax rule. Definitional content (joins, key mappings, worked queries)
-# lives in join_specs/FK constraints, sql_snippets, and example_question_sqls.
-TEXT_INSTRUCTIONS = f"""\
-## Schema shape
-A utility customer hierarchy: `dim_customer` (person/org, no premise_id — a
-customer can hold multiple accounts/premises) → `dim_account` (billing
-account; carries `customer_id` and `premise_id`, the join hub) → `dim_premise`
-/ `dim_premise_h3` (the physical location; lat/lon on the `_h3` table).
-`bridge_account_premise` is the effective-dated occupancy link
-(`link_start_date`/`link_end_date`/`is_current`) — use `is_current = true` for
-today, or the half-open window for a point in time. All keys are BIGINT
-`*_id`; human-readable ids are the `*_number` columns.
-
-## CRITICAL — this powers a map
-Whenever the answer is a **set of customers**, ALWAYS include `customer_id`,
-`latitude`, and `longitude` in the SELECT (join `dim_customer` → `dim_account`
-on `customer_id` → `dim_premise_h3` on `premise_id`, restricting to the
-current account via `bridge_account_premise.is_current = true`). The app reads
-`customer_id` to render dots on the map. Prefer the full matching set over a
-small TOP-N unless a ranking/limit is explicitly requested.
-
-Analytical/aggregate questions (counts, percentages, breakdowns) are equally
-welcome — return the aggregated result WITHOUT a `customer_id` column; do not
-force a customer list onto an aggregate question.
-
-## MAP CONTEXT preamble
-The app may prefix a question with a `[MAP CONTEXT — …]` block: a lat/lon
-bounding box plus active filters describing what the user is currently
-viewing. Treat "these customers"/"this area"/"here"/"on screen" as that box —
-add a `dim_premise_h3.latitude BETWEEN … AND … longitude BETWEEN …` predicate
-(via the current account) plus any listed filters, unless asked to broaden.
+# Only what the table and column comments can't say: the map's output
+# contract, the app's focus preamble, the frozen "today", and the metric-view
+# syntax. Meanings of tables, columns and codes live in the UC comments.
+TEXT_INSTRUCTIONS = """\
+## This powers a map
+When the answer is a set of customers, include `customer_id`, `latitude` and
+`longitude` (`dim_customer` → `bridge_account_premise` with `is_current` →
+`dim_premise_h3`); the app draws them as dots. Return the full set unless a
+limit is asked for. Aggregate questions return the aggregate, with no
+`customer_id`.
 
 ## FOCUS COHORT preamble
-The app may prefix a question with a `[FOCUS COHORT — …]` block: a saved
-cohort in `app_focus_set` for the session (`session_id`), a LABELED SEGMENT,
-not a hard filter. Join `app_focus_set.customer_id = dim_customer.customer_id`
-AND `app_focus_set.session_id = '<the literal id in the preamble>'` (never
-guess it). If `app_focus_set.premise_id` is set, also join it to
-`bridge_account_premise.premise_id` so a multi-site customer counts only for
-the cohort's premise. "these"/"the cohort"/"them" → restrict to it;
-"compare"/"vs territory"/"overall" → return both, labeled. An explicit scope
-directive in the preamble overrides inference.
+A question may start with `[FOCUS COHORT — …]`: the rows of `app_focus_set`
+for the `session_id` given there (use that literal). Join on `customer_id`,
+and `premise_id` to `bridge_account_premise.premise_id` when it is set.
+"these"/"them"/"the cohort" → restrict to it; "compare"/"vs territory"/
+"overall" → return both, labeled.
 
-## Multi-turn
-"Of those customers, which also …" narrows the population from the previous
-answer — keep working with the same customer set.
+## Dates
+The data is frozen at `curated_demo_config.as_of_date`. "Today", "current" and
+"last N days" are relative to it, never `CURRENT_DATE`. For complaints and
+outages in the last 90 days, use the `*_90d` columns of `dim_customer`: the map
+counts the same way.
 
-## "Recent" / "last N days" — the data is frozen, do NOT use CURRENT_DATE
-This dataset is a frozen snapshot as of a fixed `as_of_date`, not a live feed.
-For "recent complaints/outages" or "in the last 90 days", use the precomputed
-`dim_customer.recent_complaint_count_90d` / `recent_outage_minutes_90d` /
-`recent_outage_events_90d` columns (already windowed relative to `as_of_date`)
-— do NOT build your own `CURRENT_DATE`/`current_date()`-relative filter on
-`complaint_date`/`affected_start`; today's real-world date is long after the
-snapshot, so that always returns zero rows.
-
-## Metric views — aggregate/KPI syntax
-For counts/rates/trends/breakdowns, PREFER the `metric_*` views (governed UC
-Metric Views) over hand-rolled aggregation on base tables. Query as
-`SELECT <dims>, MEASURE(<measure>) AS alias FROM metric_x GROUP BY ALL`, with
-dimension/measure names backtick-quoted (they contain spaces). Never
-`SELECT *` a metric view or aggregate its columns with `SUM`/`AVG` outside
-`MEASURE()` — both fail. Use base tables instead only for individual customer
-rows (map dots) or a cross-fact filter a metric view's fixed joins can't
-express (e.g. "complaint AND outage" via EXISTS).
+## Metric views
+Prefer the `metric_*` views for counts, rates and trends:
+`SELECT <dims>, MEASURE(<measure>) AS x FROM metric_x GROUP BY ALL`, with
+dimension and measure names backtick-quoted. Never `SELECT *` a metric view
+or aggregate its columns outside `MEASURE()`. Use base tables for customer
+lists (map dots).
 """
 
 # COMMAND ----------
@@ -259,6 +235,11 @@ FILTERS = [
         ],
         "synonyms": ["not enrolled", "not enrolled in any program", "no active program"],
     },
+    {
+        "display_name": "Demand response program",
+        "sql": ["program_type = 'DR_enrollment'"],
+        "synonyms": ["demand response", "demand response program", "DR program"],
+    },
 ]
 
 # instructions.example_question_sqls: certified queries teaching patterns
@@ -271,10 +252,9 @@ EXAMPLE_QUESTION_SQLS = [
         "sql": (
             "SELECT DISTINCT c.customer_id, p.latitude, p.longitude\n"
             f"FROM {q('dim_customer')} c\n"
-            f"JOIN {q('dim_account')} a ON a.customer_id = c.customer_id\n"
             f"JOIN {q('bridge_account_premise')} bap "
-            "ON bap.account_id = a.account_id AND bap.premise_id = a.premise_id AND bap.is_current\n"
-            f"JOIN {q('dim_premise_h3')} p ON p.premise_id = a.premise_id\n"
+            "ON bap.customer_id = c.customer_id AND bap.is_current\n"
+            f"JOIN {q('dim_premise_h3')} p ON p.premise_id = bap.premise_id\n"
             "WHERE c.payment_stressed_flag = true"
         ),
     },
@@ -311,10 +291,9 @@ BENCHMARKS = [
             "SELECT DISTINCT c.customer_id, p.latitude, p.longitude\n"
             f"FROM {q('dim_customer')} c\n"
             f"JOIN {q('fact_customer_complaints')} fc ON fc.customer_id = c.customer_id\n"
-            f"JOIN {q('dim_account')} a ON a.customer_id = c.customer_id\n"
             f"JOIN {q('bridge_account_premise')} bap "
-            "ON bap.account_id = a.account_id AND bap.premise_id = a.premise_id AND bap.is_current\n"
-            f"JOIN {q('dim_premise_h3')} p ON p.premise_id = a.premise_id\n"
+            "ON bap.customer_id = c.customer_id AND bap.is_current\n"
+            f"JOIN {q('dim_premise_h3')} p ON p.premise_id = bap.premise_id\n"
             "WHERE fc.category = 'billing' AND fc.sub_category IN ('high_bill_dispute','unexpected_charges')"
         ),
     },
@@ -323,10 +302,9 @@ BENCHMARKS = [
         "sql": (
             "SELECT DISTINCT c.customer_id, p.latitude, p.longitude\n"
             f"FROM {q('dim_customer')} c\n"
-            f"JOIN {q('dim_account')} a ON a.customer_id = c.customer_id\n"
             f"JOIN {q('bridge_account_premise')} bap "
-            "ON bap.account_id = a.account_id AND bap.premise_id = a.premise_id AND bap.is_current\n"
-            f"JOIN {q('dim_premise_h3')} p ON p.premise_id = a.premise_id\n"
+            "ON bap.customer_id = c.customer_id AND bap.is_current\n"
+            f"JOIN {q('dim_premise_h3')} p ON p.premise_id = bap.premise_id\n"
             "WHERE c.payment_stressed_flag = true AND c.recent_complaint_count_90d >= 2"
         ),
     },
@@ -343,10 +321,9 @@ BENCHMARKS = [
         "sql": (
             "SELECT DISTINCT c.customer_id, p.latitude, p.longitude\n"
             f"FROM {q('dim_customer')} c\n"
-            f"JOIN {q('dim_account')} a ON a.customer_id = c.customer_id\n"
             f"JOIN {q('bridge_account_premise')} bap "
-            "ON bap.account_id = a.account_id AND bap.premise_id = a.premise_id AND bap.is_current\n"
-            f"JOIN {q('dim_premise_h3')} p ON p.premise_id = a.premise_id\n"
+            "ON bap.customer_id = c.customer_id AND bap.is_current\n"
+            f"JOIN {q('dim_premise_h3')} p ON p.premise_id = bap.premise_id\n"
             "WHERE c.high_user_flag = true\n"
             "  AND NOT EXISTS (\n"
             f"    SELECT 1 FROM {q('fact_program_enrollment')} fpe\n"
@@ -363,6 +340,180 @@ BENCHMARKS = [
             "WHERE c.high_user_flag = true\n"
             "GROUP BY fc.sub_category\n"
             "ORDER BY n DESC"
+        ),
+    },
+    # The rest lean on what column comments carry (allowed values, units,
+    # flag meanings), so a comments rewrite that loses meaning shows up here.
+    {
+        "question": "How many premises are currently occupied by tenants?",
+        "sql": (
+            "SELECT COUNT(DISTINCT premise_id) AS n\n"
+            f"FROM {q('bridge_account_premise')}\n"
+            "WHERE is_current = true AND tenancy_type = 'tenant'"
+        ),
+    },
+    {
+        "question": "How many customers are enrolled in a demand response program?",
+        "sql": (
+            "SELECT COUNT(DISTINCT fpe.customer_id) AS n\n"
+            f"FROM {q('fact_program_enrollment')} fpe\n"
+            f"JOIN {q('dim_program')} p ON p.program_id = fpe.program_id\n"
+            "WHERE p.program_type = 'DR_enrollment' AND fpe.enrollment_status IN ('active','completed')"
+        ),
+    },
+    {
+        "question": "How many outages lasted longer than 4 hours?",
+        "sql": (
+            "SELECT COUNT(*) AS n\n"
+            f"FROM {q('fact_outage_events')}\n"
+            "WHERE duration_minutes > 240"
+        ),
+    },
+    {
+        "question": "How many active accounts are enrolled in autopay?",
+        "sql": (
+            "SELECT COUNT(*) AS n\n"
+            f"FROM {q('dim_account')}\n"
+            "WHERE current_status = 'active' AND autopay_enrolled = true"
+        ),
+    },
+    {
+        "question": "How many premises use electric heating?",
+        "sql": (
+            "SELECT COUNT(*) AS n\n"
+            f"FROM {q('dim_premise')}\n"
+            "WHERE heating_fuel = 'electricity'"
+        ),
+    },
+    {
+        "question": "How many customers are payment-stressed and at high churn risk?",
+        # An aggregate, so the governed metric view (TEXT_INSTRUCTIONS), not
+        # COUNT(*) over dim_customer, which also counts prior customers.
+        "sql": (
+            "SELECT MEASURE(`Distinct Customers`) AS n\n"
+            f"FROM {q('metric_customer_base')}\n"
+            "WHERE `Payment Stressed Flag` = true AND `Churn Risk Band` = 'high'"
+        ),
+    },
+    {
+        "question": "Rank all outage causes by customer minutes interrupted, highest first.",
+        "sql": (
+            "SELECT `Cause Code`, MEASURE(`Customer Minutes Interrupted (CMI)`) AS cmi\n"
+            f"FROM {q('metric_reliability')}\n"
+            "GROUP BY ALL\n"
+            "ORDER BY cmi DESC"
+        ),
+    },
+    {
+        "question": "What is the NPS score by customer class?",
+        "sql": (
+            "SELECT `Customer Class`, MEASURE(`NPS Score`) AS nps\n"
+            f"FROM {q('metric_nps')}\n"
+            "GROUP BY ALL"
+        ),
+    },
+    # Over the tables added when the space widened to 49 objects.
+    {
+        "question": "How many premises have rooftop solar?",
+        "sql": (
+            "SELECT COUNT(DISTINCT premise_id) AS n\n"
+            f"FROM {q('fact_der_adoption')}\n"
+            "WHERE device_type = 'PV'"
+        ),
+    },
+    {
+        "question": "Show the customers with a high 30-day complaint risk",
+        "sql": (
+            "SELECT DISTINCT c.customer_id, p.latitude, p.longitude\n"
+            f"FROM {q('ml_complaint_risk_scores')} r\n"
+            f"JOIN {q('dim_customer')} c ON c.customer_id = r.customer_id\n"
+            f"JOIN {q('bridge_account_premise')} bap ON bap.customer_id = c.customer_id AND bap.is_current\n"
+            f"JOIN {q('dim_premise_h3')} p ON p.premise_id = bap.premise_id\n"
+            "WHERE r.risk_tier = 'high'"
+        ),
+    },
+    {
+        "question": "How many customers likely have rooftop solar that isn't on record?",
+        "sql": (
+            "SELECT COUNT(*) AS n\n"
+            f"FROM {q('ml_pv_detection_predictions')}\n"
+            "WHERE pv_likely_flag = 1 AND has_pv_label = 0"
+        ),
+    },
+    {
+        "question": "How many premise inspection work orders are still open?",
+        "sql": (
+            "SELECT COUNT(*) AS n\n"
+            f"FROM {q('fact_work_order')}\n"
+            "WHERE work_type = 'premise_inspection' AND status = 'open'"
+        ),
+    },
+    {
+        "question": "Rank contact-center queues by number of interactions, highest first.",
+        "sql": (
+            "SELECT queue, COUNT(*) AS n\n"
+            f"FROM {q('fact_csr_interactions')}\n"
+            "GROUP BY queue\n"
+            "ORDER BY n DESC"
+        ),
+    },
+    {
+        "question": "How many payment plans have defaulted?",
+        "sql": (
+            "SELECT COUNT(*) AS n\n"
+            f"FROM {q('fact_assistance_enrollment')}\n"
+            "WHERE program_type = 'payment_plan' AND status = 'defaulted'"
+        ),
+    },
+    {
+        "question": "How many premises are currently rented out under a landlord agreement?",
+        "sql": (
+            "SELECT COUNT(DISTINCT premise_id) AS n\n"
+            f"FROM {q('bridge_premise_owner')}\n"
+            "WHERE basis = 'landlord_agreement' AND is_current = true"
+        ),
+    },
+    {
+        "question": "How many meter swaps have there been?",
+        "sql": (
+            "SELECT COUNT(*) AS n\n"
+            f"FROM {q('fact_service_event')}\n"
+            "WHERE event_type = 'meter_swap'"
+        ),
+    },
+    {
+        "question": "How many customers are without power right now?",
+        "sql": (
+            "SELECT COUNT(DISTINCT customer_id) AS n\n"
+            f"FROM {q('fact_active_outage_customer_impact')}\n"
+            "WHERE still_out = true"
+        ),
+    },
+    {
+        "question": "How many social media mentions are negative or very negative?",
+        "sql": (
+            "SELECT COUNT(*) AS n\n"
+            f"FROM {q('fact_social_mentions')}\n"
+            "WHERE sentiment_label IN ('negative', 'very_negative')"
+        ),
+    },
+    {
+        "question": "How many parent organizations currently have subsidiaries?",
+        "sql": (
+            "SELECT COUNT(DISTINCT parent_customer_id) AS n\n"
+            f"FROM {q('bridge_customer_hierarchy')}\n"
+            "WHERE is_current = true"
+        ),
+    },
+    {
+        "question": "On weekdays, which hour of the day has the highest average load?",
+        "sql": (
+            "SELECT hour_of_day, AVG(avg_kwh) AS avg_kwh\n"
+            f"FROM {q('fact_customer_hourly_load_profile')}\n"
+            "WHERE day_type = 'weekday'\n"
+            "GROUP BY hour_of_day\n"
+            "ORDER BY avg_kwh DESC\n"
+            "LIMIT 1"
         ),
     },
 ]
@@ -382,6 +533,40 @@ def _sorted_by_id(items: list) -> list:
     return sorted(items, key=lambda item: item["id"])
 
 
+# Prompt matching: Genie maps a question's words to stored values only on
+# columns with entity matching on. An API-built space gets none, so Genie
+# guessed codes (ILIKE '%payment plan%' for payment_plan). Turn it on for the
+# coded string columns, the ones whose comment lists the codes ("a | b | c"),
+# on tables only: a metric view's dimensions repeat those columns, and with
+# them the space would pass Genie's limit of 120 such columns.
+_coded = spark.sql(
+    f"""SELECT c.table_name, c.column_name
+        FROM {catalog}.information_schema.columns c
+        JOIN {catalog}.information_schema.tables t USING (table_catalog, table_schema, table_name)
+        WHERE c.table_schema = '{curated_schema}' AND c.data_type = 'STRING'
+          AND c.comment LIKE '% | %' AND t.table_type <> 'METRIC_VIEW'"""
+).collect()
+CODED_COLUMNS: dict[str, list[str]] = {}
+for _r in _coded:
+    _tid = f"{catalog}.{curated_schema}.{_r.table_name}"
+    if _tid in TABLES:
+        CODED_COLUMNS.setdefault(_tid, []).append(_r.column_name)
+_n_coded = sum(map(len, CODED_COLUMNS.values()))
+# None means the comments aren't applied yet (curated_table_comments): the
+# space would silently lose matching, so stop instead.
+assert 0 < _n_coded <= 120, f"{_n_coded} entity-matching columns; need comments applied, and Genie allows 120"
+print(f"Entity matching on {_n_coded} coded columns.")
+
+
+def _table_entry(tid: str) -> dict:
+    cols = sorted(CODED_COLUMNS.get(tid, []))
+    if not cols:
+        return {"identifier": tid}
+    return {"identifier": tid, "column_configs": [
+        {"column_name": c, "enable_format_assistance": True, "enable_entity_matching": True} for c in cols
+    ]}
+
+
 serialized_space = {
     "version": 2,
     "config": {
@@ -390,7 +575,7 @@ serialized_space = {
         ),
     },
     "data_sources": {
-        "tables": [{"identifier": tid} for tid in TABLES],
+        "tables": [_table_entry(tid) for tid in TABLES],
     },
     "instructions": {
         "text_instructions": [
@@ -441,16 +626,42 @@ host = ctx.apiUrl().get()
 token = ctx.apiToken().get()
 headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
+def _space_reads_this_schema(space_id: str) -> bool:
+    """True when the space's tables are this target's (curated schema, plus
+    app_focus_set from the app schema)."""
+    r = requests.get(f"{host}/api/2.0/genie/spaces/{space_id}",
+                     headers=headers, params={"include_serialized_space": "true"}, timeout=30)
+    if not r.ok:
+        return False
+    tables = json.loads(r.json().get("serialized_space") or "{}").get("data_sources", {}).get("tables", [])
+    ids = [t.get("identifier", "") for t in tables]
+    ours = (f"{catalog}.{curated_schema}.", f"{catalog}.{app_schema}.")
+    return (any(i.startswith(ours[0]) for i in ids)
+            and all(i.startswith(ours) for i in ids))
+
+
 existing_space_id = None
-try:
+pinned_space_id = dbutils.widgets.get("space_id").strip()
+if pinned_space_id:
+    # The target names its space: update exactly that one, and refuse if it
+    # reads another schema (a copy-pasted id from another target).
+    _check_id(pinned_space_id, "space_id")
+    if not _space_reads_this_schema(pinned_space_id):
+        raise ValueError(
+            f"space_id {pinned_space_id} doesn't exist or doesn't read {catalog}.{curated_schema}; "
+            "fix var.genie_space_id for this target, or blank it to create a new space.")
+    existing_space_id = pinned_space_id
+else:
+    # Same title is not enough: in a shared workspace a fixed title matched
+    # another target's space and overwrote it. Adopt a space only
+    # when its tables are this target's; otherwise create a new one.
     resp = requests.get(f"{host}/api/2.0/genie/spaces", headers=headers, timeout=30)
-    if resp.ok:
-        for s in resp.json().get("spaces", []):
-            if s.get("title") == DISPLAY_NAME:
-                existing_space_id = s.get("space_id") or s.get("id")
-                break
-except Exception as e:
-    print(f"Warning: could not list Genie spaces: {e}")
+    resp.raise_for_status()
+    for sp in resp.json().get("spaces", []):
+        sid = sp.get("space_id") or sp.get("id")
+        if sp.get("title") in (DISPLAY_NAME, LEGACY_DISPLAY_NAME) and _space_reads_this_schema(sid):
+            existing_space_id = sid
+            break
 
 payload = {
     "title": DISPLAY_NAME,
@@ -602,3 +813,8 @@ else:
 
 print()
 print("➜ Set DATABRICKS_GENIE_SPACE_ID in the app config to this space_id.")
+
+# COMMAND ----------
+
+# Returned as the run output so callers can read the id without parsing logs.
+dbutils.notebook.exit(space_id)

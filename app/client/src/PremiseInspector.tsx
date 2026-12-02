@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useC360Query } from "./queryUtils";
 import { sql } from "@databricks/appkit-ui/js";
+import { PREMISE_SOURCE, usePremiseEntity, useServicePointMeters } from "./hooks/usePremiseEntity";
+import { QueryPending } from "./QueryPending";
+import { EntityUnavailable } from "./ServingNotices";
+import { useRecordRecent } from "./appState";
 import { rows } from "./queryUtils";
 import {
   Bar,
@@ -15,6 +19,7 @@ import {
   CartesianGrid,
 } from "recharts";
 import { localityText } from "./filters";
+import { bool, fmtDate, fmtKwh, num } from "./format";
 
 // ────────────────────────────────────────────────────────────────────
 // The map's atom is the premise (a physical
@@ -47,28 +52,9 @@ export type InspectorSubject =
 export function shortId(s: string): string {
   return s.length > 12 ? `${s.slice(0, 4)}…${s.slice(-4)}` : s;
 }
-function num(n: number | string | null | undefined): number | null {
-  if (n == null || n === "") return null;
-  const v = typeof n === "string" ? Number(n) : n;
-  return Number.isFinite(v) ? v : null;
-}
-// Databricks SQL returns BOOLEAN columns as the literal strings "true"/
-// "false" over JSON — bare truthy checks are always true. Route every
-// BOOLEAN-typed column through this first.
-function bool(b: boolean | string | null | undefined): boolean {
-  return b === true || b === "true";
-}
 function fmtNum(n: number | string | null | undefined): string {
   const v = num(n);
   return v == null ? "—" : Math.round(v).toLocaleString();
-}
-function fmtKwh(n: number | string | null | undefined): string {
-  const v = num(n);
-  return v == null ? "—" : `${Math.round(v).toLocaleString()} kWh`;
-}
-function fmtDate(s: string | null | undefined): string {
-  if (!s) return "—";
-  return new Date(s).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
 // ── query row shapes ────────────────────────────────────────────────
@@ -107,19 +93,19 @@ interface PremiseHeaderRow {
   //   owner_pays         → a commercial chain; routed into the hierarchy line.
   owner_basis: "owner_occupied" | "landlord_agreement" | "owner_pays" | null;
   // Linkage context: how many current premises/accounts the CURRENT customer
-  // of this premise holds (null on a vacant premise) — see premise_header.sql.
+  // of this premise holds (null on a vacant premise).
   customer_current_premises: number | null;
   customer_current_accounts: number | null;
 }
 
 interface PremiseTimelineRow {
-  service_event_id: number;
+  service_event_id: string;
   event_type: string;
   event_date: string;
   detail: string | null;
-  account_id: number | null;
-  meter_id: number | null;
-  service_agreement_id: number | null;
+  account_id: string | null;
+  meter_id: string | null;
+  service_agreement_id: string | null;
   is_current_account: boolean | string;
 }
 
@@ -147,6 +133,8 @@ interface PremiseDerRow {
 interface PremiseComplaintRow {
   complaint_id: string;
   complaint_date: string;
+  in_window: boolean | string; // in the 90-day complaint window
+  n_in_window: number | string; // all in-window complaints (same on every row, pre-LIMIT)
   channel: string;
   category: string;
   sub_category: string | null;
@@ -297,7 +285,7 @@ export function PivotChips({
         : "Premise";
 
   return (
-    <div className="pivot-chips">
+    <div className="pivot-chips" data-tour="pivot-chips">
       <div className="pivot-chip-wrap">
         <button
           type="button"
@@ -384,7 +372,7 @@ export function PivotChips({
 // ────────────────────────────────────────────────────────────────────
 // Linkage strip — hierarchy context under the pivot chips, for facts the
 // chips themselves DON'T already carry (so it never restates them):
-//   • Customer grain — the premise count now lives in the Premise chip
+//   • Customer grain — the premise count lives in the Premise chip
 //     ("N Premises ▾"), so the strip only surfaces the commercial-hierarchy
 //     "Part of <org>" tag when there is one. Nothing otherwise.
 //   • Premise grain — "1 of N premises for this customer" locates this site
@@ -485,8 +473,7 @@ function premiseAlerts(p: PremiseHeaderRow): { tone: string; text: string; detai
     alerts.push({ tone: "neutral", text: "Currently vacant" });
   }
   // PV is physically a premise attribute (the roof it's bolted to), so the
-  // detection badge lives here rather than on the Customer inspector now
-  // that the Premise inspector exists — see customer_header.sql's history.
+  // detection badge lives here rather than on the Customer inspector.
   // The detection signal itself is customer-grain (features sum ALL of the
   // customer's service points), so a multi-site customer whose PV is
   // registered at their OTHER premise gets no badge here — asserting
@@ -507,6 +494,17 @@ function premiseAlerts(p: PremiseHeaderRow): { tone: string; text: string; detai
   return alerts;
 }
 
+// The premise entity route's panels (server/entityPlugin.ts PREMISE_PANELS).
+type PremisePanels = {
+  bills: PremiseBillRow;
+  timeline: PremiseTimelineRow;
+  outages: PremiseOutageRow;
+  der: PremiseDerRow;
+  complaints: PremiseComplaintRow;
+  service_points: PremiseServicePointRow;
+  work_orders: PremiseWorkOrderRow;
+};
+
 // ────────────────────────────────────────────────────────────────────
 // Compact rail card — parallels ExplorerMap.tsx's CustomerDrillPanel.
 // ────────────────────────────────────────────────────────────────────
@@ -524,12 +522,12 @@ export function PremiseDrillCard({
     ? <button className="cell-back" onClick={onClose} title="Back to the group">← Group</button>
     : <button className="cell-close" onClick={onClose}>×</button>;
 
-  const params = useMemo(() => ({ premise_number: sql.string(premiseNumber) }), [premiseNumber]);
-  const header = useC360Query<PremiseHeaderRow>("premise_header", params);
-  const timeline = useC360Query<PremiseTimelineRow>("premise_timeline", params);
-  const outages = useC360Query<PremiseOutageRow>("premise_outages", params);
-  const der = useC360Query<PremiseDerRow>("premise_der", params);
-  const servicePoints = useC360Query<PremiseServicePointRow>("premise_service_points", params);
+  const entity = usePremiseEntity<PremiseHeaderRow, PremisePanels>(premiseNumber);
+  const header = entity.header;
+  const timeline = entity.panel("timeline");
+  const outages = entity.panel("outages");
+  const der = entity.panel("der");
+  const servicePoints = entity.panel("service_points");
 
   const headerRows = rows(header.data);
 
@@ -537,9 +535,12 @@ export function PremiseDrillCard({
     return (
       <aside className="cell-drill">
         <div className="cell-drill-header">
-          <h3>{header.loading ? "Loading premise…" : "Premise not found"}</h3>
+          <h3>{header.loading ? "Premise" : header.error ? "Couldn't load premise" : "Premise not found"}</h3>
           {closeBtn}
         </div>
+        {header.loading && <QueryPending source={PREMISE_SOURCE} lines={3} />}
+        {!header.loading && header.failure && <EntityUnavailable failure={header.failure} onRetry={header.retry} />}
+        {!header.loading && header.error && !header.failure && <div className="error">{String(header.error)}</div>}
       </aside>
     );
   }
@@ -612,7 +613,7 @@ export function PremiseDrillCard({
       <div className="card cell-drill-section">
         <h4>Tenancy timeline ({tl.length})</h4>
         {timeline.loading ? (
-          <div className="loading">Loading…</div>
+          <QueryPending />
         ) : tl.length === 0 ? (
           <div className="subtle">No service events on file.</div>
         ) : (
@@ -633,7 +634,7 @@ export function PremiseDrillCard({
       <div className="card cell-drill-section">
         <h4>Outage history ({out.length})</h4>
         {outages.loading ? (
-          <div className="loading">Loading…</div>
+          <QueryPending />
         ) : out.length === 0 ? (
           <div className="subtle">No outages recorded.</div>
         ) : (
@@ -655,7 +656,7 @@ export function PremiseDrillCard({
       <div className="card cell-drill-section">
         <h4>DER installed ({derList.length})</h4>
         {der.loading ? (
-          <div className="loading">Loading…</div>
+          <QueryPending />
         ) : derList.length === 0 ? (
           <div className="subtle">No detected devices on file.</div>
         ) : (
@@ -674,7 +675,7 @@ export function PremiseDrillCard({
         <div className="card cell-drill-section">
           <h4>Service Points ({rows(servicePoints.data).length})</h4>
           {servicePoints.loading ? (
-            <div className="loading">Loading…</div>
+            <QueryPending />
           ) : (
             <ul className="theme-list">
               {rows(servicePoints.data).map((sp) => (
@@ -693,7 +694,7 @@ export function PremiseDrillCard({
       )}
 
       <div className="selection-actions">
-        <button className="sel-action primary" onClick={() => onOpenFull({ kind: "premise", premiseNumber })}>
+        <button className="sel-action primary" data-tour="open-full" onClick={() => onOpenFull({ kind: "premise", premiseNumber })}>
           Expand full profile →
         </button>
       </div>
@@ -752,7 +753,7 @@ function PremiseAlertsBanner({ p }: { p: PremiseHeaderRow }) {
   }
   const worst = alerts.some((a) => a.tone === "alert") ? "alert" : alerts.some((a) => a.tone === "warn") ? "warn" : "info";
   return (
-    <div className={`alerts-banner ${worst}`}>
+    <div className={`alerts-banner ${worst}`} data-tour="premise-alerts">
       <div className="alerts-title">Next actions &amp; insights</div>
       <div className="alerts-grid">
         {alerts.map((a, i) => (
@@ -779,7 +780,7 @@ function PremiseUsageChart({ rows, loading }: { rows: PremiseBillRow[]; loading:
         Billed usage at this address — spans customers, since load is a
         property of the physical service point.
       </div>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length === 0 && <div className="empty-state">No billing history for this premise.</div>}
       {!loading && rows.length > 0 && (
         <div style={{ width: "100%", height: 240 }}>
@@ -808,8 +809,8 @@ function PremiseUsageChart({ rows, loading }: { rows: PremiseBillRow[]; loading:
 }
 
 function PremiseLoadProfileCard({
-  premiseNumber, bills,
-}: { premiseNumber: string; bills: PremiseBillRow[] }) {
+  premiseNumber, bills, billsLoading,
+}: { premiseNumber: string; bills: PremiseBillRow[]; billsLoading: boolean }) {
   // Months come from the bills table so the dropdown only offers months we
   // actually have data for. Default to the most-recent bill month.
   const months = useMemo(() => {
@@ -833,10 +834,13 @@ function PremiseLoadProfileCard({
     [premiseNumber, month, dayType],
   );
 
-  const profile = useC360Query<PremiseLoadProfileRow>("premise_load_profile", params);
+  // Not before a month is known: an empty year_month is a query error. Pending
+  // until then, unless the bills have loaded with no months at all.
+  const query = useC360Query<PremiseLoadProfileRow>("premise_load_profile", params, { autoStart: Boolean(month) });
+  const profile = { ...query, loading: query.loading || (!month && billsLoading) };
 
   return (
-    <div className="card">
+    <div className="card" data-tour="load-profile">
       <div className="card-toolbar">
         <h2>Hourly Load Profile</h2>
         <div style={{ display: "flex", gap: 8 }}>
@@ -849,7 +853,7 @@ function PremiseLoadProfileCard({
           </select>
         </div>
       </div>
-      {profile.loading && <div className="loading">Loading…</div>}
+      {profile.loading && <QueryPending />}
       {profile.error && <div className="error">{String(profile.error)}</div>}
       {!profile.loading && rows(profile.data).length > 0 && (
         <div style={{ width: "100%", height: 220 }}>
@@ -880,7 +884,7 @@ function PremiseTimelineCard({ rows, loading }: { rows: PremiseTimelineRow[]; lo
         Move-in / move-out, rate switches, and meter swaps at this address —
         including prior customers, since this view is keyed to the premise.
       </div>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length === 0 && <div className="empty-state">No service events on file.</div>}
       {rows.length > 0 && (
         <ul className="theme-list">
@@ -904,7 +908,7 @@ function PremiseOutageCard({ rows, loading }: { rows: PremiseOutageRow[]; loadin
   return (
     <div className="card">
       <h2>Outage History ({rows.length})</h2>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length === 0 && <div className="empty-state">No outages recorded.</div>}
       {rows.length > 0 && (
         <table>
@@ -943,7 +947,7 @@ function PremiseDerCard({ rows, loading }: { rows: PremiseDerRow[]; loading: boo
         Devices physically detected at this address — persists across
         customers, unlike a customer's EV (which moves with them).
       </div>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length === 0 && <div className="empty-state">No detected devices on file.</div>}
       {rows.length > 0 && (
         <ul className="theme-list">
@@ -965,18 +969,20 @@ function PremiseDerCard({ rows, loading }: { rows: PremiseDerRow[]; loading: boo
 function PremiseComplaintsCard({ rows, loading }: { rows: PremiseComplaintRow[]; loading: boolean }) {
   return (
     <div className="card">
-      <h2>Complaints at this premise ({rows.length})</h2>
+      <h2>Complaints at this premise ({Number(rows[0]?.n_in_window ?? 0)} in last 90 days)</h2>
       <div className="subtle" style={{ marginBottom: 8 }}>
         Attributable complaints only — each tagged with the customer who filed it.
         Unresolved-attribution complaints appear on the customer record instead.
+        {rows.length > 0 && <> Latest {rows.length} on file; the last 90 days are tagged.</>}
       </div>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && rows.length === 0 && <div className="empty-state">No attributable complaints on file.</div>}
       {rows.length > 0 && (
         <ul className="theme-list">
           {rows.map((r) => (
             <li key={r.complaint_id}>
               <span className="theme-name">
+                {bool(r.in_window) && <span className="badge info" style={{ marginRight: 6 }}>90d</span>}
                 {fmtDate(r.complaint_date)} · {(r.category || "").replace(/_/g, " ")}
                 {r.sub_category ? ` / ${r.sub_category.replace(/_/g, " ")}` : ""}
                 {r.filer_customer_number && (
@@ -995,10 +1001,9 @@ function PremiseComplaintsCard({ rows, loading }: { rows: PremiseComplaintRow[];
 }
 
 function ServicePointMeterHistory({ spNumber }: { spNumber: string }) {
-  const params = useMemo(() => ({ service_point_number: sql.string(spNumber) }), [spNumber]);
-  const result = useC360Query<ServicePointMeterRow>("service_point_meters", params);
+  const result = useServicePointMeters<ServicePointMeterRow>(spNumber);
   const meterRows = rows(result.data);
-  if (result.loading) return <div className="loading" style={{ fontSize: 12 }}>Loading meters…</div>;
+  if (result.loading) return <QueryPending lines={1} />;
   if (meterRows.length === 0) return <div className="subtle" style={{ fontSize: 12 }}>No meter history.</div>;
   return (
     <ul className="theme-list" style={{ marginTop: 4, fontSize: 12 }}>
@@ -1028,7 +1033,7 @@ function PremiseServicePointsCard({ rows: spRows, loading }: { rows: PremiseServ
         Metered delivery points at this address. Sub-metered commercial premises
         have multiple service points. Click a row to see meter swap history.
       </div>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {!loading && spRows.length === 0 && <div className="empty-state">No service points on file.</div>}
       {spRows.length > 0 && (
         <ul className="theme-list">
@@ -1063,7 +1068,7 @@ function PremiseWorkOrdersCard({ rows, loading }: { rows: PremiseWorkOrderRow[];
   return (
     <div className="card">
       <h2>Work Orders ({rows.length})</h2>
-      {loading && <div className="loading">Loading…</div>}
+      {loading && <QueryPending />}
       {rows.length > 0 && (
         <ul className="theme-list">
           {rows.map((wo) => (
@@ -1094,19 +1099,21 @@ export function PremiseDetail({
   premiseNumber: string;
   onPivot: (subject: InspectorSubject) => void;
 }) {
-  const params = useMemo(() => ({ premise_number: sql.string(premiseNumber) }), [premiseNumber]);
-  const header = useC360Query<PremiseHeaderRow>("premise_header", params);
-  const bills = useC360Query<PremiseBillRow>("premise_bills", params);
-  const timeline = useC360Query<PremiseTimelineRow>("premise_timeline", params);
-  const outages = useC360Query<PremiseOutageRow>("premise_outages", params);
-  const der = useC360Query<PremiseDerRow>("premise_der", params);
-  const complaints = useC360Query<PremiseComplaintRow>("premise_complaints", params);
-  const servicePoints = useC360Query<PremiseServicePointRow>("premise_service_points", params);
-  const workOrders = useC360Query<PremiseWorkOrderRow>("premise_work_orders", params);
+  const entity = usePremiseEntity<PremiseHeaderRow, PremisePanels>(premiseNumber);
+  const header = entity.header;
+  const bills = entity.panel("bills");
+  const timeline = entity.panel("timeline");
+  const outages = entity.panel("outages");
+  const der = entity.panel("der");
+  const complaints = entity.panel("complaints");
+  const servicePoints = entity.panel("service_points");
+  const workOrders = entity.panel("work_orders");
 
   const headerRows = rows(header.data);
+  useRecordRecent({ kind: "premise", premiseNumber }, header.loading ? null : headerRows[0]?.premise_number, headerRows[0]?.service_address);
 
-  if (header.loading) return <div className="loading">Loading premise…</div>;
+  if (header.loading) return <QueryPending source={PREMISE_SOURCE} lines={3} />;
+  if (header.failure) return <EntityUnavailable failure={header.failure} onRetry={header.retry} />;
   if (header.error) return <div className="error">{String(header.error)}</div>;
   if (headerRows.length === 0) return <div className="empty-state">No data</div>;
 
@@ -1128,7 +1135,7 @@ export function PremiseDetail({
       <OwnershipLine p={p} onOpen={onPivot} style={{ padding: "6px 16px" }} />
       <PremiseAlertsBanner p={p} />
       <PremiseUsageChart rows={rows(bills.data)} loading={bills.loading} />
-      <PremiseLoadProfileCard premiseNumber={premiseNumber} bills={rows(bills.data)} />
+      <PremiseLoadProfileCard premiseNumber={premiseNumber} bills={rows(bills.data)} billsLoading={bills.loading} />
       <PremiseServicePointsCard rows={rows(servicePoints.data)} loading={servicePoints.loading} />
       <PremiseTimelineCard rows={rows(timeline.data)} loading={timeline.loading} />
       <PremiseOutageCard rows={rows(outages.data)} loading={outages.loading} />

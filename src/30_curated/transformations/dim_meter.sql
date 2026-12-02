@@ -8,6 +8,8 @@
 -- meter_number is the natural key (the serial-bearing meter id).
 -- The meter<->service_point relationship OVER TIME lives in meter_installation
 -- (not a placement column on the dim — a meter can be moved).
+--
+-- Electric service only; gas is out of scope.
 
 CREATE OR REFRESH MATERIALIZED VIEW dim_meter (
   meter_id               BIGINT  NOT NULL PRIMARY KEY,
@@ -24,7 +26,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_meter (
   status                 STRING,
   _ingested_at           TIMESTAMP
 )
-COMMENT 'Meter dimension — physical meter asset (CIM EndDeviceAsset). One row per meter, including swap replacements. meter_id is the durable BIGINT key; meter_number is the natural meter id. commodity=electric (this model covers electric service only; gas is out of scope). The time-bounded meter<->service_point relationship lives in meter_installation (not a placement column here — a meter can be moved). status=replaced marks the original of a swapped pair. CIM: EndDeviceAsset.'
+COMMENT 'One row per electric meter, including meters replaced in a swap (status = replaced). Where each meter was installed over time is in meter_installation.'
 AS
 SELECT
   abs(xxhash64(m.meter_number))      AS meter_id,

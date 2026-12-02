@@ -6,6 +6,7 @@
 // API — deliberately bypassing AppKit's analytics SSE transport (and its ~1 MB
 // event cap) so queries can return tens of thousands of rows.
 
+import { createHash } from "node:crypto";
 import type { Request } from "express";
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -81,8 +82,9 @@ export function resolveHost(): string | undefined {
 // Auth strategy depends on DATABRICKS_AUTH_MODE, which is the
 // same per-target flag that drives the OBO/SP grants and the analytics read
 // path. This function serves all four custom plugins (genie/focus/dataModel/
-// metrics); the AppKit analytics plugin's own read path is switched separately
-// by the useC360Query wrapper (R6).
+// metrics); the AppKit analytics plugin's own read path is switched separately:
+// in obo mode app.yaml renames the query files to <key>.obo.sql, which AppKit
+// runs as the viewer.
 //
 //   sp  (default) — prefer the app's own service principal (OAuth M2M via the
 //     DATABRICKS_CLIENT_ID/SECRET that Databricks Apps inject). An SP token gets
@@ -120,6 +122,21 @@ export async function resolveToken(req: Request, host?: string): Promise<string 
   return process.env.DATABRICKS_TOKEN || undefined;
 }
 
+// Always the app's service principal, whatever DATABRICKS_AUTH_MODE says
+// (feedback writes must not depend on the viewer's token scopes or grants). Local dev without SP credentials falls
+// back to DATABRICKS_TOKEN, the developer's own identity.
+export async function resolveSpToken(host?: string): Promise<string | undefined> {
+  const clientId = process.env.DATABRICKS_CLIENT_ID;
+  const clientSecret = process.env.DATABRICKS_CLIENT_SECRET;
+  if (host && clientId && clientSecret) return await mintSPToken(host, clientId, clientSecret);
+  if (process.env.NODE_ENV === "development") return process.env.DATABRICKS_TOKEN || undefined;
+  return undefined;
+}
+
+// Named parameter for the Statement Execution API (`:name` in the SQL).
+// Values always travel separately from the statement text.
+export interface StatementParam { name: string; value: string | null; type?: string }
+
 // Run a SQL statement via the Statement Execution API and return typed rows.
 // Non-SELECT statements (INSERT/DELETE) return an empty array.
 //
@@ -132,6 +149,9 @@ export async function runStatement(
   warehouseId: string,
   statement: string,
   signal?: AbortSignal,
+  parameters?: StatementParam[],
+  // Default catalog/schema for unqualified names in the statement.
+  context?: { catalog: string; schema: string },
 ): Promise<Record<string, unknown>[]> {
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   const r = await fetch(`${host}/api/2.0/sql/statements`, {
@@ -145,6 +165,8 @@ export async function runStatement(
       on_wait_timeout: "CONTINUE",
       format: "JSON_ARRAY",
       disposition: "INLINE",
+      ...(parameters?.length ? { parameters } : {}),
+      ...(context ? { catalog: context.catalog, schema: context.schema } : {}),
     }),
   });
   if (!r.ok) throw new Error(`statement submit ${r.status}: ${await r.text()}`);
@@ -220,4 +242,46 @@ export async function runStatement(
     });
     return o;
   });
+}
+
+// ── Warehouse state ──────────────────────────────────────────────────────────
+// The warehouse-direct routes return plain JSON, so unlike AppKit's analytics
+// SSE they can't stream `warehouse_status` while a cold warehouse starts. The
+// client polls this (via GET /api/config/warehouse) only while one of those
+// requests is slow, and publishes it into the same ResourceStatusProvider.
+// Values mirror AppKit's WarehouseState. Cached briefly: several open tabs
+// polling every couple of seconds should cost one Warehouses API call.
+export type WarehouseState = "RUNNING" | "STARTING" | "STOPPED" | "STOPPING" | "DELETED" | "DELETING";
+const WAREHOUSE_STATES = new Set<string>(["RUNNING", "STARTING", "STOPPED", "STOPPING", "DELETED", "DELETING"]);
+const WAREHOUSE_STATE_TTL_MS = 2_000;
+const WAREHOUSE_STATE_TIMEOUT_MS = 5_000;
+// Keyed by identity too: in obo mode each viewer's token must authorize its
+// own lookup, so one viewer's answer is never served to another.
+const warehouseStateCache = new Map<string, { state: WarehouseState; at: number }>();
+const warehouseStateFlights = new Map<string, Promise<WarehouseState>>();
+
+export async function getWarehouseState(host: string, token: string, warehouseId: string): Promise<WarehouseState> {
+  const tokenKey = createHash("sha256").update(token).digest("hex").slice(0, 16);
+  const key = `${host}|${warehouseId}|${tokenKey}`;
+  const hit = warehouseStateCache.get(key);
+  if (hit && Date.now() - hit.at < WAREHOUSE_STATE_TTL_MS) return hit.state;
+  const inFlight = warehouseStateFlights.get(key);
+  if (inFlight) return inFlight;
+  const flight = (async () => {
+    const r = await fetch(`${host}/api/2.0/sql/warehouses/${encodeURIComponent(warehouseId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(WAREHOUSE_STATE_TIMEOUT_MS),
+    });
+    if (!r.ok) throw new Error(`warehouse get ${r.status}: ${await r.text()}`);
+    const raw = String(((await r.json()) as { state?: unknown }).state ?? "");
+    if (!WAREHOUSE_STATES.has(raw)) throw new Error(`unexpected warehouse state ${JSON.stringify(raw)}`);
+    const state = raw as WarehouseState;
+    // Drop expired entries so per-viewer keys don't accumulate.
+    const now = Date.now();
+    for (const [k, v] of warehouseStateCache) if (now - v.at >= WAREHOUSE_STATE_TTL_MS) warehouseStateCache.delete(k);
+    warehouseStateCache.set(key, { state, at: now });
+    return state;
+  })().finally(() => warehouseStateFlights.delete(key));
+  warehouseStateFlights.set(key, flight);
+  return flight;
 }

@@ -31,20 +31,21 @@ spark.sql(f"USE SCHEMA `{schema}`")
 
 # COMMAND ----------
 
+# The label comes from raw_der_customer.has_ev and scoring never reads it.
+# The training snapshot lets SQL and Genie query the exact rows the model saw;
+# the app's customer drawer reads the predictions.
 TABLE_COMMENTS = {
     "ml_ev_detection_features": (
-        "Customer-level features for EV detection. Derived from "
-        "fact_meter_readings_daily; the label has_ev_label is joined "
-        "from raw_der_customer for training and "
-        "validation only — scoring does not consume it.",
+        "One row per customer: a year of daily-meter features for "
+        "detecting an EV. has_ev_label is for training only.",
         {
-            "customer_id":             "PK. FK -> dim_customer.customer_id.",
-            "customer_class":          "Residential | SmallCommercial | LargeCommercial. Demographic feature.",
-            "income_band":             "ACS-derived income decile band.",
-            "household_size":          "ACS-derived household size.",
-            "peer_building_subtype":   "Building type label for peer comparison (single-family, multi-family, etc.).",
-            "peer_sqft_band":          "Square-footage band used for peer comparison.",
-            "avg_daily_kwh":           "Mean daily total kWh delivered, 2018 full year.",
+            "customer_id":             "",
+            "customer_class":          "Residential | Commercial.",
+            "income_band":             "Household income band (ACS-based), under_25k | 25k_50k | 50k_100k | 100k_200k | over_200k.",
+            "household_size":          "Household size (ACS-based).",
+            "peer_building_subtype":   "Building type of the premise, for peer comparison.",
+            "peer_sqft_band":          "Floor-area band of the premise, for peer comparison.",
+            "avg_daily_kwh":           "Mean daily kWh delivered over 2018.",
             "std_daily_kwh":           "Day-to-day standard deviation of total kWh.",
             "median_daily_kwh":        "Median daily total kWh.",
             "max_daily_kwh":           "Max daily total kWh observed.",
@@ -55,36 +56,41 @@ TABLE_COMMENTS = {
             "avg_summer_kwh":          "Avg daily kWh Jun–Sep.",
             "avg_winter_kwh":          "Avg daily kWh Dec–Feb.",
             "avg_shoulder_kwh":        "Avg daily kWh shoulder months.",
-            "summer_to_winter_ratio":  "Drops when an EV adds year-round flat load.",
+            "summer_to_winter_ratio":  "Avg summer / avg winter daily kWh; drops when an EV adds flat year-round load.",
             "avg_weekend_kwh":         "Mean daily kWh on Sat/Sun.",
             "avg_weekday_kwh":         "Mean daily kWh on Mon–Fri.",
-            "weekday_to_weekend_ratio":"Above 1 suggests commuter-EV charging weekdays.",
+            "weekday_to_weekend_ratio":"Weekday / weekend daily kWh; above 1 suggests weekday commuter charging.",
             "overnight_peak_fraction": "Fraction of days where peak hour falls 22:00-06:00.",
             "evening_peak_fraction":   "Fraction of days where peak hour falls 17:00-21:00.",
             "mode_peak_hour":          "Most-frequent peak hour of day, 0-23.",
-            "has_ev_label":            "Ground truth: 1 if has_ev = true in raw_der_customer. Used for training/validation only.",
+            "has_ev_label":            "1 if the customer has an EV on record. Training and validation only.",
         },
     ),
     "ml_ev_training_data": (
-        "Snapshot of ml_ev_detection_features taken at training time. Lets "
-        "SQL + Genie query the exact rows the model saw.",
+        "One row per customer the EV model trained on: "
+        "ml_ev_detection_features at training time.",
         {},
     ),
     "ml_ev_detection_predictions": (
-        "Per-customer EV likelihood scores from the latest @champion run "
-        "of ml_ev_detector. Consumed by the app's customer drawer to flag "
-        "likely-unregistered EV (ev_likely_flag true, has_ev_label false).",
+        "One row per customer: EV likelihood from the champion model. "
+        "ev_likely_flag with has_ev_label false marks a likely "
+        "unregistered EV.",
         {
-            "customer_id":     "PK. FK -> dim_customer.customer_id.",
+            "customer_id":     "",
             "ev_probability":  "Predicted probability the customer owns an EV (0-1).",
-            "ev_likely_flag":  "1 if ev_probability >= 0.5.",
-            "has_ev_label":    "Ground truth for offline evaluation. NOT used at scoring time.",
-            "scored_at":       "Timestamp when the predictions were produced.",
+            "ev_likely_flag":  "1 if ev_probability is 0.5 or more.",
+            "has_ev_label":    "1 if an EV is on record; for offline evaluation, not used in scoring.",
+            "scored_at":       "When the predictions were produced.",
         },
     ),
 }
 
 # COMMAND ----------
+
+# The training snapshot copies the feature table, comments included, so it
+# gets the feature columns' comments too (else it keeps old ones until the
+# next training run), plus its own columns.
+TABLE_COMMENTS["ml_ev_training_data"] = (TABLE_COMMENTS["ml_ev_training_data"][0], {**TABLE_COMMENTS["ml_ev_detection_features"][1], **TABLE_COMMENTS["ml_ev_training_data"][1]})
 
 for table_name, (table_comment, column_comments) in TABLE_COMMENTS.items():
     fqn = f"`{catalog}`.`{schema}`.`{table_name}`"
@@ -98,10 +104,11 @@ for table_name, (table_comment, column_comments) in TABLE_COMMENTS.items():
     for col, col_comment in column_comments.items():
         if col not in existing:
             continue
-        escaped = col_comment.replace("'", "''")
+        # "" clears a comment (a column whose name says it all).
+        escaped = "'" + col_comment.replace("'", "''") + "'"
         # COMMENT ON COLUMN works for both tables and (materialized) views;
         # ALTER TABLE ... ALTER COLUMN fails on views with EXPECT_TABLE_NOT_VIEW.
-        spark.sql(f"COMMENT ON COLUMN {fqn}.`{col}` IS '{escaped}'")
+        spark.sql(f"COMMENT ON COLUMN {fqn}.`{col}` IS {escaped}")
     if APPLY_TAGS:
         try:
             spark.sql(

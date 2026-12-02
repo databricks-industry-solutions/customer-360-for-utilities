@@ -1,0 +1,33 @@
+{
+  "_doc": "The Lakebase sync manifest. One entry per versioned serving contract: the UC materialized view pipe_serving builds (transformations/<name>.sql), its primary key, and the Postgres indexes lakebase_post_sync applies after every sync. lakebase_sync creates any synced table listed here that doesn't exist yet; serving_contract_assertions checks every key. Adding a table = one SQL file + one entry here. Index columns are written as Postgres index elements (\"col\", \"col DESC\", or \"col gin_trgm_ops\" for a pg_trgm GIN index, whose elements must all be gin_trgm_ops); identifiers are checked against [a-z_][a-z0-9_]*.",
+  "tables": [
+    { "name": "serving_premise_profile_v1",       "primary_key": ["premise_number"],             "indexes": [] },
+    { "name": "serving_service_points_v1",        "primary_key": ["service_point_number"],       "indexes": [["premise_number"]] },
+    { "name": "serving_meter_installations_v1",   "primary_key": ["meter_installation_number"],  "indexes": [["service_point_number", "installation_date DESC"], ["premise_id", "installation_date"]] },
+    { "name": "serving_bills_v1",                 "primary_key": ["bill_id"],                    "indexes": [["premise_number", "bill_period_end"], ["account_number", "bill_period_end"]] },
+    { "name": "serving_service_events_v1",        "primary_key": ["service_event_key"],          "indexes": [["premise_number", "event_date DESC"]] },
+    { "name": "serving_outage_impacts_v1",        "primary_key": ["impact_id"],                  "indexes": [["premise_number", "affected_start DESC"]] },
+    { "name": "serving_complaints_v1",            "primary_key": ["complaint_id"],               "indexes": [["premise_number", "complaint_date DESC"], ["filer_customer_number", "complaint_date DESC"]] },
+    { "name": "serving_work_orders_v1",           "primary_key": ["work_order_id"],              "indexes": [["premise_number", "created_at DESC"]] },
+    { "name": "serving_der_devices_v1",           "primary_key": ["der_device_key"],             "indexes": [["premise_number"]] },
+    { "name": "serving_account_profile_v1",       "primary_key": ["account_number"],             "indexes": [] },
+    { "name": "serving_customer_premises_v1",     "primary_key": ["customer_premise_key"],       "indexes": [["customer_number"]] },
+    { "name": "serving_customer_tenancies_v1",    "primary_key": ["tenancy_key"],                "indexes": [["customer_number"]] },
+    { "name": "serving_account_premise_links_v1", "primary_key": ["account_link_key"],           "indexes": [["customer_number", "account_number", "link_start_date"]] },
+    { "name": "serving_customer_locations_v1",    "primary_key": ["customer_location_key"],      "indexes": [["customer_number"]] },
+    { "name": "serving_recommendations_v1",       "primary_key": ["recommendation_key"],         "indexes": [["account_number", "rank"]] },
+    { "name": "serving_der_opportunities_v1",     "primary_key": ["der_opportunity_key"],        "indexes": [["account_number"]] },
+    { "name": "serving_active_outages_v1",        "primary_key": ["customer_impact_key"],        "indexes": [["customer_number", "out_since"]] },
+    { "name": "serving_service_agreements_v1",    "primary_key": ["service_agreement_number"],   "indexes": [["customer_number", "account_number", "effective_date"]] },
+    { "name": "serving_profile_changes_v1",       "primary_key": ["profile_change_key"],         "indexes": [["customer_number", "effective_from DESC"]] },
+    { "name": "serving_owner_profile_v1",         "primary_key": ["owner_number"],               "indexes": [] },
+    { "name": "serving_owner_portfolio_v1",       "primary_key": ["owner_premise_key"],          "indexes": [["owner_number"]] },
+    { "name": "serving_search_index_v1",          "primary_key": ["search_key"],                 "indexes": [["search_text gin_trgm_ops"]] },
+    { "name": "serving_demo_config_v1",           "primary_key": ["config_key"],                 "indexes": [] },
+    { "name": "serving_program_reference_v1",     "primary_key": ["program_id"],                 "indexes": [] },
+    { "name": "serving_map_premise_v1",           "primary_key": ["premise_id"],                 "indexes": [["premise_number"], ["account_number"], ["customer_id"]] },
+    { "name": "serving_map_premise_theme_v1",     "primary_key": ["premise_theme_key"],          "indexes": [["premise_id"]] },
+    { "name": "serving_map_premise_program_v1",   "primary_key": ["premise_program_key"],        "indexes": [["premise_id"]] },
+    { "name": "serving_map_active_outage_v1",     "primary_key": ["impact_id"],                  "indexes": [["premise_id"]] }
+  ]
+}

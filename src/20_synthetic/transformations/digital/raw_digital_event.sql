@@ -21,7 +21,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_digital_event (
     'outage_text_alert_optin'
   ))
 )
-COMMENT 'Digital Event — discrete non-session digital touchpoints. payment_failed events are highest-value for the demo (collections workflow + cost_stressed correlation). ~300K rows. PK: event_id. FK: customer_id -> raw_customer.'
+COMMENT 'One row per digital event outside a portal session: payments, paperless and app sign-ups, password resets, outage-alert opt-ins.'
 AS
 
 WITH

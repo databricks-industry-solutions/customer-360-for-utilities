@@ -17,7 +17,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_survey_invitations (
   _ingested_at    TIMESTAMP,
   CONSTRAINT fk_fsi_date FOREIGN KEY (period_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY
 )
-COMMENT 'NPS survey invitation/response counts by survey and customer segment, for response-rate reporting (n_responded / n_invited). Grain: (survey_id, period_date_key, segment). period_date_key is the survey launch date, not the response date. NPS only — CSAT has no invited/declined step modeled, so CSAT survey health stays volume-only.'
+COMMENT 'One row per NPS survey, launch date and customer segment: invitations and responses, for response rates. CSAT surveys have no invitation step.'
 AS
 
 SELECT

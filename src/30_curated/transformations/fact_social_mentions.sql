@@ -24,7 +24,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_social_mentions (
   CONSTRAINT fk_fsm_customer FOREIGN KEY (customer_id) REFERENCES dim_customer (customer_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fsm_date FOREIGN KEY (posted_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY
 )
-COMMENT 'Social Mentions fact - public posts from demo-territory customers joined with fuzzy-match confidence. customer_id is a durable BIGINT key.'
+COMMENT 'One row per public social post matched to a customer, with how confident the match is.'
 AS
 
 SELECT

@@ -1,6 +1,6 @@
 -- Customer dimension — the PERSON/ORG (CIM Customer), profile-only. The most
--- important table in the curated layer. ~58K rows (incl. prior customers
--- from closed tenancies, who carry profile but no fact activity in the 2017-2018 window).
+-- important table in the curated layer. Includes prior customers from closed
+-- tenancies, who carry profile but no fact activity in the trailing window.
 --
 -- The customer is decoupled from premise/account. This dim does not carry
 -- account_id or premise_id — join through dim_account (customer_id FK)
@@ -17,6 +17,9 @@
 -- NOT appear here. Demo personas see only disclosed signals computed from
 -- observable behaviour (payment_stressed_flag, high_user_flag, engagement_tier,
 -- digital_adoption_score, churn_risk_band, recent outage/complaint exposure).
+--
+-- customer_name is a fictional organization label, set only for commercial_parent
+-- customers and NULL for everyone else (PII-free policy).
 
 CREATE OR REFRESH MATERIALIZED VIEW dim_customer (
   customer_id                BIGINT  NOT NULL PRIMARY KEY RELY,
@@ -51,7 +54,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_customer (
   peer_sqft_band             STRING,
   _ingested_at               TIMESTAMP
 )
-COMMENT 'Customer dimension — the person/org party, profile-only and decoupled from premise/account (join via dim_account.customer_id). customer_id is the durable BIGINT key; customer_number is the natural key. customer_name holds a fictional org label for commercial_parent rows (NULL for all others — PII-free policy). n_premises_portfolio is the portfolio-wide count for parent organisations (total across all subsidiaries); equals n_premises_owned for non-parent types. The latent archetype from raw is INTENTIONALLY NOT exposed; personas see disclosed signals (payment_stressed_flag, high_user_flag, engagement_tier, etc.) computed from observable behaviour. Current-state snapshot; profile-change history is in dim_customer_history (SCD Type 2).'
+COMMENT 'One row per customer — residential households and commercial organizations. Current profile and behavior signals; changes over time are in dim_customer_history.'
 AS
 
 WITH
@@ -103,7 +106,7 @@ billing_signals AS (
     SUM(CASE WHEN payment_status = 'paid_late' THEN 1 ELSE 0 END)                AS late_count_12mo,
     MAX(previous_balance)                                                         AS max_previous_balance_12mo
   FROM ${billing_schema}.raw_customer_billing
-  WHERE bill_period_end BETWEEN DATE'2017-12-31' AND DATE'2018-12-31'
+  WHERE bill_period_end BETWEEN ADD_MONTHS(DATE'${as_of_date}', -12) AND DATE'${as_of_date}'
   GROUP BY customer_id
 ),
 
@@ -116,7 +119,7 @@ billing_kwh AS (
   FROM (
     SELECT customer_id, bill_period_end, SUM(total_kwh) AS month_total_kwh
     FROM ${billing_schema}.raw_customer_billing
-    WHERE bill_period_end BETWEEN DATE'2017-12-31' AND DATE'2018-12-31'
+    WHERE bill_period_end BETWEEN ADD_MONTHS(DATE'${as_of_date}', -12) AND DATE'${as_of_date}'
     GROUP BY customer_id, bill_period_end
   )
   GROUP BY customer_id
@@ -196,14 +199,14 @@ outage_signals AS (
     SUM(minutes_out)          AS recent_outage_minutes_90d,
     COUNT(DISTINCT outage_id) AS recent_outage_events_90d
   FROM ${outages_schema}.raw_outage_customer_impact
-  WHERE affected_start BETWEEN DATE'2018-10-02' AND DATE'2018-12-31'
+  WHERE affected_start BETWEEN DATE_SUB(DATE'${as_of_date}', 90) AND DATE'${as_of_date}'
   GROUP BY customer_id
 ),
 
 complaint_signals AS (
   SELECT customer_id, COUNT(*) AS recent_complaint_count_90d
   FROM ${complaints_schema}.raw_customer_complaint_event
-  WHERE complaint_date BETWEEN DATE'2018-10-02' AND DATE'2018-12-31'
+  WHERE complaint_date BETWEEN DATE_SUB(DATE'${as_of_date}', 90) AND DATE'${as_of_date}'
   GROUP BY customer_id
 ),
 
@@ -213,7 +216,8 @@ digital_signals AS (
     COUNT(*)                   AS portal_sessions_12mo,
     COUNT(DISTINCT s.platform) AS distinct_platforms_used
   FROM ${digital_schema}.raw_portal_session s
-  WHERE s.started_at BETWEEN TIMESTAMP'2017-12-31 00:00:00' AND TIMESTAMP'2018-12-31 23:59:59'
+  WHERE s.started_at >= CAST(ADD_MONTHS(DATE'${as_of_date}', -12) AS TIMESTAMP)
+    AND s.started_at <  CAST(DATE_ADD(DATE'${as_of_date}', 1) AS TIMESTAMP)
   GROUP BY s.customer_id
 ),
 
@@ -312,7 +316,7 @@ SELECT
 
   current_timestamp()                                                AS _ingested_at
 
-FROM raw_customer rc
+FROM ${customer_master_schema}.raw_customer rc
 LEFT JOIN parent_portfolio   pp ON pp.parent_customer_id = rc.customer_id
 LEFT JOIN account_info       ai USING (customer_id)
 LEFT JOIN billing_signals    bs USING (customer_id)

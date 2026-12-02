@@ -20,7 +20,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_legacy_cx_snapshot (
   CONSTRAINT fk_flcs_customer FOREIGN KEY (customer_id) REFERENCES dim_customer (customer_id) NOT ENFORCED RELY,
   CONSTRAINT fk_flcs_date FOREIGN KEY (snapshot_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY
 )
-COMMENT 'Legacy CX snapshot fact. Quarterly customer-state snapshots from the legacy SAP CRM era, before Qualtrics + Genesys replaced it. Type 6 SCD: same customer in many rows. customer_id is a durable BIGINT key.'
+COMMENT 'One row per customer per quarter from the legacy CRM, before the current survey and contact-center systems replaced it.'
 AS
 
 SELECT

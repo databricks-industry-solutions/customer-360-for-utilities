@@ -21,7 +21,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_customer_billing (
   CONSTRAINT fk_fcb_date FOREIGN KEY (date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY,
   CONSTRAINT fk_fcb_rate_schedule FOREIGN KEY (rate_schedule) REFERENCES dim_rate_schedule (rate_schedule_id) NOT ENFORCED RELY
 )
-COMMENT 'Customer billing fact. CIM CustomerBilling with year-over-year and trailing-average context. Grain: one row per bill (bill_id, a natural-key string). account_id / customer_id / service_agreement_id / service_point_id are durable BIGINT keys; rate_schedule joins dim_rate_schedule. A rate switcher bills res_d1 before the switch and the new rate after (the as-of agreement is resolved in raw billing).'
+COMMENT 'One row per bill, with its charges, usage, payment status and year-over-year comparisons.'
 AS
 
 WITH base AS (

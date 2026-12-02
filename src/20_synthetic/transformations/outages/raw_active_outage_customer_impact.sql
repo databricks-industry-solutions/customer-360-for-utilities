@@ -18,7 +18,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_active_outage_customer_impact (
   CONSTRAINT non_null_customer         EXPECT (customer_id IS NOT NULL),
   CONSTRAINT currently_out             EXPECT (still_out = true)
 )
-COMMENT 'Active Outage Customer Impact — real-time fan-out of raw_active_outage_event to the customers/premises currently without power as of the demo now. PK: impact_id. FK: active_outage_id -> raw_active_outage_event, customer_id -> raw_customer. Carries premise_id for geography.'
+COMMENT 'One row per customer and premise without power right now, by open outage.'
 AS
 
 WITH

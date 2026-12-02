@@ -17,17 +17,17 @@
 -- (a utility trying to detect UNregistered PV doesn't have ground-truth
 -- generation telemetry for it).
 --
--- The label has_pv is joined from raw_der_customer (a stand-in for "is
--- on the interconnection register" in this synthetic world — every
--- synthetic PV adopter is registered, so what the model learns here is
--- the consumption signature to later apply where the register and the
--- meter disagree). This is the ONLY place we look at the label;
+-- The label has_pv is joined from the interconnection register. In the
+-- synthetic build that is raw_der_customer, and every PV adopter in it is
+-- registered, so the model learns the consumption signature of registered
+-- PV. Apply it where the register and the meter disagree. With a real
+-- register, swap in its table and key here. This is the ONLY place we look at the label;
 -- production scoring (score.py) consumes the feature side only.
 
 CREATE OR REFRESH MATERIALIZED VIEW ml_pv_detection_features (
   CONSTRAINT non_null_customer_id EXPECT (customer_id IS NOT NULL)
 )
-COMMENT 'Customer-level features for unregistered-PV detection. Derived from fact_meter_readings_daily (delivered-energy channel only — no kwh_pv/kwh_received/kwh_base). Labels joined from raw_der_customer.has_pv (proxy for the interconnection register) for training/validation only — inference does not use the label. Use case: flag consumption patterns consistent with unregistered rooftop solar for interconnection-record validation. PK: customer_id.'
+COMMENT 'One row per customer: a year of daily-meter features (delivered energy only) for spotting rooftop solar missing from the interconnection register. has_pv_label is for training only.'
 AS
 
 WITH agr AS (

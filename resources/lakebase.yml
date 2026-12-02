@@ -1,0 +1,98 @@
+# Lakebase (Postgres Autoscaling) for fast drawer/search lookups and app state.
+# One project per target; the default
+# `production` branch and its auto-created primary endpoint are used.
+#
+# Serving tables are synced from UC materialized views built by pipe_serving
+# (SNAPSHOT mode, bin-packed into one sync pipeline). The UC side of each synced
+# table lives in the ${var.schema}_serving schema (databricks.yml); the Postgres
+# side is schema "${var.schema}_serving" in database databricks_postgres.
+
+resources:
+  postgres_projects:
+    lakebase:
+      project_id: ${var.lakebase_project_id}
+      display_name: "Customer 360 (${var.schema})"
+      pg_version: 17
+      # 14 days of point-in-time recovery: the app-state recovery mechanism.
+      history_retention_duration: 1209600s
+      custom_tags: ${var.lakebase_custom_tags}
+      # Applies to the auto-created primary endpoint. Scale to zero:
+      # never no_suspension.
+      default_endpoint_settings:
+        autoscaling_limit_min_cu: 0.5
+        autoscaling_limit_max_cu: 4
+        suspend_timeout_duration: ${var.lakebase_suspend_timeout}
+      # Guards a project that is still declared (recreate-forcing change,
+      # `bundle destroy`). It does NOT stop a deploy after this block is
+      # deleted from the YAML — the flag goes with it — so removing this
+      # resource needs review like any data-bearing change. purge_on_delete
+      # stays unset (destroy = soft delete, restorable).
+      lifecycle:
+        prevent_destroy: true
+      # The app SP's project access, declared so a deploy doesn't overwrite it
+      # (merged with the top-level app_access_permissions). Its database-level
+      # CAN_CONNECT_AND_CREATE comes from the app's postgres resource; the CLI
+      # suggests that level here too, but the bundle schema rejects it for projects.
+      permissions:
+        - level: CAN_USE
+          service_principal_name: ${resources.apps.customer_360.service_principal_client_id}
+
+  # Synced tables are NOT declared here: lakebase_sync creates them from
+  # src/50_serving/serving_manifest.json after pipe_serving has built their UC
+  # sources (a synced table can't be created before its source exists).
+  # Retiring a version is a manual step.
+
+  jobs:
+    # Rebuild the serving views, check them, sync them to Lakebase, then gate +
+    # index + grant. customer_360_job runs this as its last task;
+    # run it alone after a serving-only change (nothing upstream reruns).
+    lakebase_refresh:
+      name: ${bundle.name}_lakebase_refresh
+      usage_policy_id: ${var.serverless_usage_policy_id}
+      tags: ${var.data_asset_tags}
+      # Two refreshes must never interleave: a second pipe_serving moves UC
+      # ahead while the first run's post-sync compares versions (seen on dev
+      # when one `bundle run` produced two runs). A second trigger waits.
+      max_concurrent_runs: 1
+      queue: { enabled: true }
+      environments:
+        - environment_key: default
+          spec:
+            client: ${var.serverless_version}
+      tasks:
+        - task_key: pipe_serving
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.pipe_serving.id}
+            full_refresh: true
+        - task_key: serving_contract_assertions
+          depends_on: [{ task_key: pipe_serving }]
+          environment_key: default
+          notebook_task:
+            notebook_path: ../src/50_serving/serving_contract_assertions.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+        - task_key: lakebase_sync
+          depends_on: [{ task_key: serving_contract_assertions }]
+          timeout_seconds: 3600
+          max_retries: 1
+          environment_key: default
+          notebook_task:
+            notebook_path: ../src/50_serving/lakebase_sync.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              project: ${resources.postgres_projects.lakebase.name}
+        - task_key: lakebase_post_sync
+          depends_on: [{ task_key: lakebase_sync }]
+          # Idempotent; one retry covers the occasional serverless %pip /
+          # restart_python crash.
+          max_retries: 1
+          environment_key: default
+          notebook_task:
+            notebook_path: ../src/50_serving/lakebase_post_sync.py
+            base_parameters:
+              catalog: ${var.catalog}
+              schema: ${var.schema}
+              project: ${resources.postgres_projects.lakebase.name}
+              app_name: ${resources.apps.customer_360.name}

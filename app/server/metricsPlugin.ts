@@ -9,7 +9,7 @@
 //
 // Auth + SQL execution reuse the shared helpers in ./dbx, same as data-model.
 
-import { Plugin, toPlugin, type IAppRouter } from "@databricks/appkit";
+import { Plugin, toPlugin, type IAppRouter, type PluginManifest } from "@databricks/appkit";
 import type { Request, Response } from "express";
 import { parse as parseYaml } from "yaml";
 import { resolveHost, resolveToken, runStatement, resolveCatalog, resolveSchema } from "./dbx";
@@ -67,7 +67,13 @@ function extractYamlBody(createStmt: string): string | null {
 }
 
 class MetricsCatalogPlugin extends Plugin {
-  protected envVars: string[] = [];
+  static manifest = {
+    name: "metrics",
+    displayName: "Metrics catalog",
+    description: "Unity Catalog metric view catalog.",
+    resources: { required: [], optional: [] },
+  } satisfies PluginManifest<"metrics">;
+
   name = "metrics";
 
   injectRoutes(router: IAppRouter): void {
@@ -145,4 +151,4 @@ async function buildCatalog(
   return { catalog, schema, generatedAt: new Date().toISOString(), views };
 }
 
-export const metricsPlugin = toPlugin(MetricsCatalogPlugin, "metrics");
+export const metricsPlugin = toPlugin(MetricsCatalogPlugin);

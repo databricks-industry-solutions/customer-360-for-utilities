@@ -27,7 +27,7 @@ CREATE OR REFRESH MATERIALIZED VIEW bridge_account_premise (
   CONSTRAINT fk_bap_customer FOREIGN KEY (customer_id) REFERENCES dim_customer (customer_id) NOT ENFORCED RELY,
   CONSTRAINT fk_bap_premise  FOREIGN KEY (premise_id)  REFERENCES dim_premise (premise_id)   NOT ENFORCED RELY
 )
-COMMENT 'Account<->Premise effective-dated bridge. Captures which account was billing-responsible for a premise during which [link_start_date, link_end_date) window — i.e. move-in/move-out and tenant turnover. is_current marks the live link; closed links carry a prior customer''s tenancy window. account_premise_link_id is the durable BIGINT key.'
+COMMENT 'One row per account per premise per occupancy period: which account was billing-responsible for the premise, from move-in to move-out. is_current marks today''s link.'
 AS
 SELECT
   abs(xxhash64(apl.account_premise_link_id)) AS account_premise_link_id,

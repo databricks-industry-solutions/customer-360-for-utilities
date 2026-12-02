@@ -1,24 +1,28 @@
 ## Revenue & Collections
 
-The credit-and-collections view: protect revenue while steering at-risk
-customers toward assistance rather than disconnection.
+For credit and collections teams: see who's falling behind, and steer them
+to assistance before it comes to disconnection.
 
-### Use cases
+### In the app
 
-- **Payment-stress cohorts** — segment customers by arrears, payment history,
-  and billing trend to see who is falling behind and how fast.
-- **Assistance targeting** — identify likely LIHEAP-eligible and hardship
-  customers for proactive outreach before balances become uncollectible.
-- **Collections prioritization** — focus recovery effort where balances and
-  recovery odds are highest.
+- **Find payment-stressed customers.** Ask the Map below, then save the
+  result as a focus group from the top bar. It appears in
+  [My Focus Groups](app:my-focus-groups) with its figures and the SQL that
+  defines it, and you can add notes there.
+- **Check one customer.** Their drawer shows bills, payments and any
+  assistance they're enrolled in.
 
-### Business value
+### Try in Ask the Map
 
-Lower bad-debt write-off; more customers kept current through early
-intervention; assistance dollars directed to the customers who most need them.
+- [Show me the customers who are payment-stressed, as dots on the map](<ask:Show me the customers who are payment-stressed, as dots on the map>)
+- [Which customers are payment-stressed and have filed 2 or more complaints in the last 90 days?](<ask:Which customers are payment-stressed and have filed 2 or more complaints in the last 90 days?>)
+- [How many customers are enrolled in LIHEAP?](<ask:How many customers are enrolled in LIHEAP?>)
 
-### Powered by
+### The data behind it
 
-`fact_customer_billing` (charges, payments, arrears) joined to customer
-attributes ([the data model](doc:data-model)), explored as cohorts on the
-Explorer map's grain and lens controls.
+- Bills and payments:
+  [fact_customer_billing](ws:table/fact_customer_billing),
+  [fact_payment_history](ws:table/fact_payment_history)
+- Assistance: [fact_assistance_enrollment](ws:table/fact_assistance_enrollment)
+  (LIHEAP, payment plans, critical care)
+- The payment-stress flag on [dim_customer](ws:table/dim_customer)

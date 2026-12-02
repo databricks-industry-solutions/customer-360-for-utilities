@@ -18,7 +18,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_payment_history (
   CONSTRAINT fk_fph_customer FOREIGN KEY (customer_id) REFERENCES dim_customer (customer_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fph_date FOREIGN KEY (payment_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY
 )
-COMMENT 'Payment History fact. CIM PaymentTransaction. Grain: one row per payment (payment_id). bill_id is the natural-key string; account_id / customer_id are durable BIGINT keys joining dim_account / dim_customer.'
+COMMENT 'One row per payment against a bill.'
 AS
 
 SELECT

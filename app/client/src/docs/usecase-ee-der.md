@@ -1,24 +1,34 @@
 ## EE & DER Programs
 
-The energy-efficiency and distributed-energy view: find the load behind the
-meter, and target programs where they'll actually land.
+For energy-efficiency and DER program teams: find what's behind the meter,
+and the customers a program would suit who haven't joined.
 
-### Use cases
+### In the app
 
-- **Behind-the-meter detection** — infer EV charging and rooftop solar (PV) from
-  AMI load patterns and the real solar-irradiance signal, without site surveys.
-- **Program fit and enrollment gaps** — match customers to efficiency, demand-
-  response, and DER programs, and find good-fit customers not yet enrolled.
-- **DSM uptake tracking** — measure program participation across the base to see
-  what's working.
+- **See enrollment against fit.** The *Program adoption* layer on the
+  [Explorer](app:explorer) map colors customers by enrollment in the
+  program you choose, cross-checked against the signal that program targets.
+- **Spot unrecorded solar and EVs.** Customer drawers show badges when a
+  model detects solar or an EV the utility has no record of.
+- **Compare usage.** A customer's drawer has their hourly load profile and
+  monthly usage against similar homes.
 
-### Business value
+### Try in Ask the Map
 
-Better distribution planning as EV and PV adoption grows; higher program
-enrollment from targeted rather than blanket outreach; measurable DSM impact.
+- [Show high-usage customers who are NOT enrolled in any demand-side program](<ask:Show high-usage customers who are NOT enrolled in any demand-side program>)
+- [Show customers the EV detector flags who are not on an EV rate](<ask:Show customers the EV detector flags who are not on an EV rate>)
+- [How many customers likely have rooftop solar that isn't on record?](<ask:How many customers likely have rooftop solar that isn't on record?>)
+- [On weekdays, which hour of the day has the highest average load?](<ask:On weekdays, which hour of the day has the highest average load?>)
 
-### Powered by
+### The data behind it
 
-The EV- and PV-detection `ml_*` tables, DER-opportunity signals, and the
-`metric_dsm_uptake` view ([the data model](doc:data-model)). Detections surface
-today as Explorer map lenses ([application architecture](doc:app-architecture)).
+- Usage: [fact_meter_readings_monthly](ws:table/fact_meter_readings_monthly),
+  [fact_customer_hourly_load_profile](ws:table/fact_customer_hourly_load_profile),
+  [peer_monthly_usage_benchmark](ws:table/peer_monthly_usage_benchmark)
+- Programs: [dim_program](ws:table/dim_program),
+  [fact_program_enrollment](ws:table/fact_program_enrollment), and the
+  [metric_dsm_uptake](ws:table/metric_dsm_uptake) metric view
+- DER on record: [fact_der_adoption](ws:table/fact_der_adoption)
+- Detections:
+  [ml_pv_detection_predictions](ws:table/ml_pv_detection_predictions),
+  [ml_ev_detection_predictions](ws:table/ml_ev_detection_predictions)

@@ -30,6 +30,7 @@ export function useNavState() {
 
   return {
     collapsed,
+    setCollapsed,
     toggleCollapsed: () => setCollapsed((c) => !c),
     activeView,
     setActiveView,

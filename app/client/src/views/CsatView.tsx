@@ -8,6 +8,9 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, Legend,
 } from "recharts";
 import type { InspectorSubject } from "../PremiseInspector";
+import { QueryPending } from "../QueryPending";
+import { useDemoConfig } from "../hooks/useReference";
+import { num } from "../format";
 
 // Customer Satisfaction & Experience view. Three tabs: Overview (KPI band, CSAT
 // trend, channel breakdown, journey breakdown, segmentation), Drivers &
@@ -131,11 +134,6 @@ interface FollowupRow {
   complaint_risk_category: string | null;
 }
 
-function num(v: number | string | null | undefined): number | null {
-  if (v == null || v === "") return null;
-  const n = typeof v === "string" ? Number(v) : v;
-  return Number.isFinite(n) ? n : null;
-}
 function fmt1(v: number | string | null | undefined, suffix = ""): string {
   const n = num(v);
   return n == null ? "—" : `${n.toFixed(1)}${suffix}`;
@@ -392,7 +390,7 @@ function FollowupQueue({
 }
 
 export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: InspectorSubject) => void }) {
-  const demoConfig = useC360Query<DemoConfigRow>("demo_config", {});
+  const demoConfig = useDemoConfig<DemoConfigRow>();
   const demoConfigRow = rows(demoConfig.data)[0];
   const asOfDate = demoConfigRow?.as_of_date ?? DEFAULT_AS_OF_DATE;
   const historyMonths = num(demoConfigRow?.history_months) ?? DEFAULT_HISTORY_MONTHS;
@@ -496,6 +494,11 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
           </select>
         </span>
       </div>
+      {demoConfig.error && (
+        <p className="csat-honest-note">
+          Showing the default period: the dataset&apos;s dates couldn&apos;t be loaded.{demoConfig.retrying ? " Retrying…" : ""}
+        </p>
+      )}
 
       <Tabs defaultValue="overview" className="csat-tabs">
         <TabsList>
@@ -507,7 +510,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
 
       <div className="card">
         <h2>Companion Metrics</h2>
-        {kpis.loading && !k && <div className="loading">Loading…</div>}
+        {kpis.loading && !k && <QueryPending />}
         {kpis.error && <div className="error">{String(kpis.error)}</div>}
         {k && (
           <>
@@ -552,7 +555,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
 
       <div className="card">
         <h2>CSAT Trend</h2>
-        {trend.loading && <div className="loading">Loading…</div>}
+        {trend.loading && <QueryPending />}
         {!trend.loading && trendData.length > 0 && (
           <div style={{ width: "100%", height: 240 }}>
             <ResponsiveContainer>
@@ -577,7 +580,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
           Contact-center channels only (voice / chat / email / sms) — web, app, and field-service
           touchpoints aren't instrumented yet.
         </p>
-        {channel.loading && <div className="loading">Loading…</div>}
+        {channel.loading && <QueryPending />}
         {!channel.loading && rows(channel.data).length > 0 && (
           <div style={{ width: "100%", height: 220 }}>
             <ResponsiveContainer>
@@ -596,7 +599,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
 
       <div className="card">
         <h2>CSAT by Journey / Transaction Type</h2>
-        {journey.loading && <div className="loading">Loading…</div>}
+        {journey.loading && <QueryPending />}
         {!journey.loading && rows(journey.data).length > 0 && (
           <div style={{ width: "100%", height: 260 }}>
             <ResponsiveContainer>
@@ -615,7 +618,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
 
       <div className="card">
         <h2>Segmentation</h2>
-        {segments.loading && <div className="loading">Loading…</div>}
+        {segments.loading && <QueryPending />}
         {!segments.loading && rows(segments.data).length > 0 && <SegmentBreakdown rows={rows(segments.data)} />}
         {!segments.loading && rows(segments.data).length === 0 && <div className="empty-state">No data.</div>}
       </div>
@@ -630,7 +633,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
           resolution, plus SQM sub-score correlation (empathy/knowledge/greeting) on the 5% QA-sampled
           call slice.
         </p>
-        {drivers.loading && <div className="loading">Loading…</div>}
+        {drivers.loading && <QueryPending />}
         {!drivers.loading && driverRows.length > 0 && (
           <>
             <DriverBreakdown rows={driverRows} />
@@ -642,7 +645,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
 
       <div className="card">
         <h2>Operational Correlation</h2>
-        {correlation.loading && <div className="loading">Loading…</div>}
+        {correlation.loading && <QueryPending />}
         {!correlation.loading && (outageRows.length > 0 || billShockRows.length > 0) && (
           <div className="csat-correlation-grid">
             <div>
@@ -687,7 +690,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
           CSAT and SQM have no invited/declined population modeled, so their volume is shown without
           an implied rate.
         </p>
-        {surveyHealth.loading && <div className="loading">Loading…</div>}
+        {surveyHealth.loading && <QueryPending />}
         {!surveyHealth.loading && volumeChartData.length > 0 && (
           <div style={{ width: "100%", height: 220 }}>
             <ResponsiveContainer>
@@ -741,7 +744,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
           Open-ended NPS comments (~5% of NPS responses generate one; CSAT/SQM don't). Theme tags via
           ai_classify against the same category taxonomy the complaint dashboards use.
         </p>
-        {verbatims.loading && <div className="loading">Loading…</div>}
+        {verbatims.loading && <QueryPending />}
         {!verbatims.loading && <ThemeFrequency rows={verbatimRows} />}
         {!verbatims.loading && <VerbatimFeed rows={verbatimRows} onJumpToSubject={onJumpToSubject} />}
       </div>
@@ -752,7 +755,7 @@ export function CsatView({ onJumpToSubject }: { onJumpToSubject: (subject: Inspe
           Detractor-scored responses (NPS ≤6, CSAT 1-2/5, SQM &lt;60), predicted 30-day complaint risk
           shown inline — a detractor who is also flagged high-risk is the priority call-back.
         </p>
-        {followup.loading && <div className="loading">Loading…</div>}
+        {followup.loading && <QueryPending />}
         {!followup.loading && <FollowupQueue rows={followupRows} onJumpToSubject={onJumpToSubject} />}
       </div>
 

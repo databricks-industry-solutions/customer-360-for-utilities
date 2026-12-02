@@ -1,118 +1,111 @@
-import { useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import { useEffect, useState, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import {
-  Compass, Boxes, AppWindow, Headset, ZapOff, CircleDollarSign, Leaf,
-  type LucideIcon,
-} from "lucide-react";
-import overviewDoc from "../docs/overview.md?raw";
-import dataModelDoc from "../docs/data-model.md?raw";
-import appArchDoc from "../docs/app-architecture.md?raw";
-import ucCustomerServiceDoc from "../docs/usecase-customer-service.md?raw";
-import ucOutageDoc from "../docs/usecase-outage-reliability.md?raw";
-import ucRevenueDoc from "../docs/usecase-revenue-collections.md?raw";
-import ucEeDerDoc from "../docs/usecase-ee-der.md?raw";
+import { MessageCircleQuestion } from "lucide-react";
+import { WorkspaceGuide } from "../docs/WorkspaceGuide";
+import { linkTarget, resolveWs, type WorkspaceResources } from "../docs/workspaceLinks";
+import { GROUPS, TOPICS } from "../docs/pages";
 
-// In-app technical documentation: concise technical writing on the data model, the app
-// architecture, and the use cases / business value linked to each business
-// unit. Content is plain markdown; cross-links use a `doc:<id>` scheme to
-// switch topics in place and an `app:<view>` scheme to jump to a live surface
-// (see linkComponents below).
-type DocGroupId = "solution" | "use-cases";
+// In-app documentation. Pages are markdown (client/src/docs/*.md) except
+// "Where everything lives", which is built from this deployment's ids.
+// Link schemes inside the markdown:
+//   doc:<page-id>   switch page
+//   app:<view-id>   open a left-nav view
+//   ws:<ref>        open a workspace asset (refs in docs/workspaceLinks.ts)
+//   ask:<question>  ask it in Ask the Map, e.g. [text](<ask:How many …?>)
+const SCHEMES = ["doc:", "app:", "ws:", "ask:"];
 
-interface DocTopic {
-  id: string;
-  label: string;
-  icon: LucideIcon;
-  content: string;
-  group: DocGroupId;
+// react-markdown drops any link protocol it doesn't know (the href becomes
+// ""), which would kill the schemes above. Keep ours; everything else goes
+// through the default sanitizer.
+function urlTransform(url: string): string {
+  return SCHEMES.some((s) => url.startsWith(s)) ? url : defaultUrlTransform(url);
 }
 
-const TOPICS: DocTopic[] = [
-  { id: "overview", label: "Overview", icon: Compass, content: overviewDoc, group: "solution" },
-  { id: "data-model", label: "The data model", icon: Boxes, content: dataModelDoc, group: "solution" },
-  { id: "app-architecture", label: "Application architecture", icon: AppWindow, content: appArchDoc, group: "solution" },
-
-  { id: "usecase-customer-service", label: "Customer Service", icon: Headset, content: ucCustomerServiceDoc, group: "use-cases" },
-  { id: "usecase-outage-reliability", label: "Outages & Reliability", icon: ZapOff, content: ucOutageDoc, group: "use-cases" },
-  { id: "usecase-revenue-collections", label: "Revenue & Collections", icon: CircleDollarSign, content: ucRevenueDoc, group: "use-cases" },
-  { id: "usecase-ee-der", label: "EE & DER Programs", icon: Leaf, content: ucEeDerDoc, group: "use-cases" },
-];
-
-const GROUPS: { id: DocGroupId; label: string }[] = [
-  { id: "solution", label: "The solution" },
-  { id: "use-cases", label: "Use cases & business value" },
-];
-
 export function DocumentationView({
-  onOpenDataModel,
-  onOpenMetricsCatalog,
+  onOpenView,
+  onAsk,
 }: {
-  onOpenDataModel: () => void;
-  onOpenMetricsCatalog: () => void;
+  onOpenView: (viewId: string) => void;
+  onAsk: (question: string) => void;
 }) {
   const [activeId, setActiveId] = useState(TOPICS[0].id);
   const active = TOPICS.find((p) => p.id === activeId) ?? TOPICS[0];
+  const [ws, setWs] = useState<WorkspaceResources | null>(null);
+  const [wsError, setWsError] = useState<string | null>(null);
 
-  // Handle the custom link schemes used inside the markdown prose:
-  //   doc:<topic-id>  → switch the active topic in-place
-  //   app:<view>      → jump out to a live app surface
-  const handleDocLink = (href: string) => {
-    if (href.startsWith("doc:")) {
-      const id = href.slice(4);
-      if (TOPICS.some((p) => p.id === id)) setActiveId(id);
-    } else if (href === "app:data-model") {
-      onOpenDataModel();
-    } else if (href === "app:metrics-catalog") {
-      onOpenMetricsCatalog();
-    }
-  };
+  useEffect(() => {
+    let live = true;
+    fetch("/api/config/workspace")
+      .then(async (r) => {
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(body.error ?? `HTTP ${r.status}`);
+        return body as WorkspaceResources;
+      })
+      .then((d) => { if (live) setWs(d); })
+      .catch((e: unknown) => { if (live) setWsError(e instanceof Error ? e.message : String(e)); });
+    return () => { live = false; };
+  }, []);
 
-  const linkComponents = {
+  const components = {
     a({ node: _node, href, children, ...props }: { node?: unknown; href?: string; children?: ReactNode }) {
-      if (href && (href.startsWith("doc:") || href.startsWith("app:"))) {
+      if (href?.startsWith("ws:")) {
+        const url = ws ? resolveWs(ws, linkTarget(href, "ws:")) : null;
+        return url
+          ? <a href={url} target="_blank" rel="noreferrer" className="doc-ws-link">{children}</a>
+          : <span className="doc-ws-missing" title="Not available in this deployment">{children}</span>;
+      }
+      if (href && SCHEMES.some((s) => href.startsWith(s))) {
+        const go = () => {
+          if (href.startsWith("doc:")) {
+            const id = linkTarget(href, "doc:");
+            if (TOPICS.some((p) => p.id === id)) setActiveId(id);
+          } else if (href.startsWith("app:")) {
+            onOpenView(linkTarget(href, "app:"));
+          } else if (href.startsWith("ask:")) {
+            onAsk(linkTarget(href, "ask:"));
+          }
+        };
+        const isAsk = href.startsWith("ask:");
         return (
-          <button type="button" className="doc-inline-link" onClick={() => handleDocLink(href)}>
+          <button type="button" className={isAsk ? "doc-ask-link" : "doc-inline-link"} onClick={go}>
+            {isAsk && <MessageCircleQuestion size={13} aria-hidden="true" />}
             {children}
           </button>
         );
       }
-      return (
-        <a href={href} target="_blank" rel="noreferrer" {...props}>
-          {children}
-        </a>
-      );
+      return <a href={href} target="_blank" rel="noreferrer" {...props}>{children}</a>;
     },
   };
 
   return (
     <div className="documentation-view">
       <nav className="doc-toc">
-        {GROUPS.map((g) => {
-          const items = TOPICS.filter((t) => t.group === g.id);
-          if (items.length === 0) return null;
-          return (
-            <div key={g.id} className="doc-toc-group">
-              <div className="doc-toc-group-label">{g.label}</div>
-              {items.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`doc-toc-item${t.id === activeId ? " active" : ""}`}
-                  onClick={() => setActiveId(t.id)}
-                >
-                  <t.icon size={15} />
-                  <span>{t.label}</span>
-                </button>
-              ))}
-            </div>
-          );
-        })}
+        {GROUPS.map((g) => (
+          <div key={g.id} className="doc-toc-group">
+            <div className="doc-toc-group-label">{g.label}</div>
+            {TOPICS.filter((t) => t.group === g.id).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`doc-toc-item${t.id === activeId ? " active" : ""}`}
+                onClick={() => setActiveId(t.id)}
+              >
+                <t.icon size={15} />
+                <span>{t.label}</span>
+              </button>
+            ))}
+          </div>
+        ))}
       </nav>
       <div className="doc-content card">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={linkComponents}>
-          {active.content}
-        </ReactMarkdown>
+        {active.content === undefined
+          ? <WorkspaceGuide ws={ws} wsError={wsError} />
+          : (
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={urlTransform}>
+              {active.content}
+            </ReactMarkdown>
+          )}
       </div>
     </div>
   );

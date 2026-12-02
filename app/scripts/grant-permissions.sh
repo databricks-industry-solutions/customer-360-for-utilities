@@ -27,7 +27,7 @@ set -euo pipefail
 #
 # Usage:
 #   bash scripts/grant-permissions.sh                                  # sp mode
-#   AUTH_MODE=obo GRANTEE='account users' bash scripts/grant-permissions.sh
+#   AUTH_MODE=obo GRANTEE='<group cleared for customer data>' bash scripts/grant-permissions.sh
 #   APP_NAME=other-app SCHEMAS="curated_x" bash scripts/grant-permissions.sh
 
 # Load local, gitignored dev values (catalog/schema/warehouse) when present, so a
@@ -43,7 +43,7 @@ SCHEMA="${SCHEMA:-customer_360}"
 WAREHOUSE_ID="${WAREHOUSE_ID:-}"
 PROFILE="${DATABRICKS_PROFILE:-DEFAULT}"
 AUTH_MODE="${AUTH_MODE:-sp}"
-GRANTEE="${GRANTEE:-account users}"
+GRANTEE="${GRANTEE:-}"
 
 echo "App:       $APP_NAME"
 echo "Catalog:   $CATALOG"
@@ -54,6 +54,11 @@ echo "Auth mode: $AUTH_MODE"
 echo
 
 if [ "$AUTH_MODE" = "obo" ]; then
+  # No default grantee: SELECT on the schema reaches everyone in it.
+  if [ -z "$GRANTEE" ]; then
+    echo "error: AUTH_MODE=obo needs GRANTEE=<group or user> (the viewers cleared to see customer data)." >&2
+    exit 1
+  fi
   # OBO: grant the signed-in viewer principal. `GRANT … TO \`$GRANTEE\`` is
   # type-agnostic in SQL, so a group ('account users') or a user email both work
   # without a group_name/user_name distinction (unlike the Genie ACL API — see
@@ -94,6 +99,27 @@ run_grant "GRANT SELECT      ON SCHEMA  $CATALOG.$SCHEMA TO \`$grantee_principal
 # MODIFY to the viewer principal ($GRANTEE).
 # flags; REPLACE WHERE session_id still isolates each session's rows.
 run_grant "GRANT MODIFY ON TABLE $CATALOG.$SCHEMA.app_focus_set TO \`$grantee_principal\`"
+
+# Submit Feedback always runs as the app's SERVICE
+# PRINCIPAL, in both auth modes, and lives in its own <schema>_feedback schema
+# so the viewer grants above never reach it. Ordinary viewers get nothing here;
+# grant feedback reviewers SELECT on the table + READ VOLUME separately.
+# Run app_feedback_setup first (it creates the volume and table).
+if [ "$AUTH_MODE" = "sp" ]; then
+  app_sp="$grantee_principal"
+else
+  app_sp="$(
+    databricks apps get "$APP_NAME" --profile "$PROFILE" --output json \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["service_principal_client_id"])'
+  )"
+fi
+FEEDBACK_SCHEMA="${FEEDBACK_SCHEMA:-${SCHEMA}_feedback}"
+echo
+echo "Feedback ($CATALOG.$FEEDBACK_SCHEMA) → app service principal $app_sp"
+[ "$AUTH_MODE" = "sp" ] || run_grant "GRANT USE CATALOG ON CATALOG $CATALOG TO \`$app_sp\`"
+run_grant "GRANT USE SCHEMA ON SCHEMA $CATALOG.$FEEDBACK_SCHEMA TO \`$app_sp\`"
+run_grant "GRANT SELECT, MODIFY ON TABLE $CATALOG.$FEEDBACK_SCHEMA.app_feedback TO \`$app_sp\`"
+run_grant "GRANT READ VOLUME, WRITE VOLUME ON VOLUME $CATALOG.$FEEDBACK_SCHEMA.app_feedback TO \`$app_sp\`"
 
 echo
 echo "Done. Reload the App in your browser."

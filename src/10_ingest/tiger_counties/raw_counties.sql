@@ -9,12 +9,15 @@
 -- CRS: NAD83 (EPSG:4269). Differs from WGS84 (EPSG:4326) by <1 m for the
 -- conterminous US — acceptable for clipping FEMA building centroids.
 
+-- Notes:
+-- GEOID is state FIPS + county FIPS.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_counties (
   CONSTRAINT non_null_geoid EXPECT (GEOID IS NOT NULL),
   CONSTRAINT five_digit_geoid EXPECT (LENGTH(GEOID) = 5),
   CONSTRAINT non_null_name EXPECT (NAME IS NOT NULL)
 )
-COMMENT 'Raw Census TIGER/Line county boundaries — one row per county for the loaded state(s). Geometry is WKB binary in NAD83 (EPSG:4269); use ST_GEOMFROMWKB to materialize as GEOMETRY. PK: GEOID (state FIPS + county FIPS). Source: https://www2.census.gov/geo/tiger/.'
+COMMENT 'One row per county in the loaded states (Census TIGER/Line), with its boundary. Defines the service-territory geography.'
 AS
 SELECT
   STATEFP,

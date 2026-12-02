@@ -1,5 +1,6 @@
 -- Program Enrollment fact. Pass-through from raw with date_key, plus a
--- status normalization (see enrollment_status below).
+-- status normalization for the demo contract: raw 'enrolled' (ongoing
+-- programs) becomes 'active'; 'completed' is unchanged.
 
 CREATE OR REFRESH MATERIALIZED VIEW fact_program_enrollment (
   enrollment_id       STRING NOT NULL,
@@ -18,7 +19,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_program_enrollment (
   CONSTRAINT fk_fpe_program FOREIGN KEY (program_id) REFERENCES dim_program (program_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fpe_date FOREIGN KEY (enrollment_date_key) REFERENCES dim_date (date_key) NOT ENFORCED
 )
-COMMENT 'DSM Program Enrollment fact. Grain: one row per (customer, program, premise) — every program is a physical install/service at a specific meter/building, so enrollment carries premise_id (see raw_dsm_enrollment: DER-driven programs attach to the device''s premise, residential non-device to a seeded-pick premise, commercial DR/audit per site). customer_id and premise_id are durable BIGINT keys (xxhash64 of the raw ids, matching dim_customer/dim_premise); program_id keeps its natural string code. enrollment_status normalized to the demo contract: raw "enrolled" (ongoing programs) -> "active"; "completed" unchanged.'
+COMMENT 'One row per customer per program per premise. Every program is delivered at a specific site.'
 AS
 
 SELECT

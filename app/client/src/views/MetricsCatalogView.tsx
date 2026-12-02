@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ExternalLink, RotateCcw, Ruler, Tag } from "lucide-react";
+import { QueryPending } from "../QueryPending";
 
 // Metrics Catalog: the governed
 // metric_* UC metric views, served by GET /api/metrics/catalog (live
@@ -64,7 +65,7 @@ export function MetricsCatalogView() {
 
   useEffect(() => { load(); }, [load]);
 
-  if (loading && !data) return <div className="loading">Loading metrics catalog…</div>;
+  if (loading && !data) return <QueryPending lines={4} />;
   if (error) return <div className="error">{error}</div>;
   if (!data || data.views.length === 0) return <div className="empty-state">No metric views found.</div>;
 

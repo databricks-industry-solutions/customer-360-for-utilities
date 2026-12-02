@@ -25,6 +25,11 @@
 -- All randomness derives from hash(building_id, '<purpose>', ${random_seed})
 -- so re-runs are deterministic. Different ${random_seed} -> different cohort.
 
+-- Notes:
+-- premise_id is the canonical unbraced lowercase UUID; source_building_id keeps
+-- the FEMA value for lineage. Row count is set by customer_sample_size
+-- (default 1,000); the footprint by target_geoids + seed_lat/seed_lon.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_premises (
   CONSTRAINT non_null_premise_id EXPECT (premise_id IS NOT NULL),
   CONSTRAINT canonical_premise_id EXPECT (premise_id NOT LIKE '{%}' AND premise_id = LOWER(premise_id)),
@@ -32,7 +37,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_premises (
   CONSTRAINT realistic_sqft EXPECT (sqft BETWEEN 200 AND 200000),
   CONSTRAINT valid_year_built EXPECT (year_built BETWEEN 1850 AND 2024)
 )
-COMMENT 'Premises — FEMA building footprints inside the utility''s service territory (default: the Detroit tri-county metro core — Wayne, Oakland, Macomb), contiguous-saturation-sampled around a seed point (default: the 8 Mile corridor, spanning urban Detroit + suburban fabric) so the footprint renders as one dense served area rather than scattered dots, enriched with synthesized building characteristics for AMI load-shape stacking. PK: premise_id (canonical unbraced lowercase UUID). source_building_id preserves the FEMA source value for lineage. FK: county_fips -> raw_counties.GEOID. Source: curated_buildings.buildings (FEMA USA Structures) + synthesized vintage/fuel/envelope/HVAC. Row count configurable via customer_sample_size (default 1,000); footprint via target_geoids + seed_lat/seed_lon.'
+COMMENT 'One row per premise: a FEMA building footprint inside the service territory, with simulated building characteristics (vintage, heating fuel, envelope, HVAC) used to shape its load.'
 AS
 
 WITH

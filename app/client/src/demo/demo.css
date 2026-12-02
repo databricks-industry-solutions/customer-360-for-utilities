@@ -1,0 +1,150 @@
+/* Demo tour overlay (demo/DemoTour.tsx). Above the profile drawer (100) and
+   the nav tooltip (200); the cursor, spotlight and drag box never take clicks. */
+
+/* The caption: a callout beside the pointer, gliding with it. */
+.demo-bubble {
+  position: fixed;
+  z-index: 1002;
+  width: max-content;
+  max-width: 340px;
+  background: rgba(20, 26, 38, 0.96);
+  color: #f3f6fb;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  padding: 10px 13px;
+  overflow: hidden;
+  transition-property: left, top;
+  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: demo-pop 180ms ease-out;
+}
+.demo-bubble-error { border-color: #c0504d; }
+.demo-caption { font-size: 14px; line-height: 1.4; }
+.demo-actions { display: flex; gap: 6px; margin-top: 8px; justify-content: flex-end; }
+.demo-timer { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; }
+.demo-timer span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  animation: demo-timer linear forwards;
+}
+@keyframes demo-timer { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes demo-pop { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* The controls: a slim pill at the bottom. */
+.demo-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  padding: 5px 8px 5px 6px;
+  white-space: nowrap;
+}
+.demo-bar.is-paused { border-color: var(--accent); }
+.demo-title { font-size: 12px; font-weight: 600; color: var(--text); padding: 0 2px; }
+.demo-icon { border-radius: 999px; padding: 4px 9px; }
+.demo-spinner {
+  width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid var(--accent-dim); border-top-color: var(--accent);
+  animation: demo-spin 700ms linear infinite;
+}
+@keyframes demo-spin { to { transform: rotate(360deg); } }
+
+/* A drag step's box, growing from where the cursor pressed. */
+.demo-drag {
+  position: fixed;
+  z-index: 998;
+  pointer-events: none;
+  border: 2px dashed var(--accent);
+  background: rgba(79, 143, 247, 0.12);
+  animation: demo-grow cubic-bezier(0.45, 0, 0.25, 1) forwards;
+}
+@keyframes demo-grow { from { transform: scale(0); } to { transform: scale(1); } }
+
+.demo-btn {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.demo-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.demo-btn:hover { border-color: var(--accent-edge); }
+.demo-close { margin-left: 4px; padding: 5px 8px; }
+.demo-select {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.demo-dots { display: flex; gap: 5px; padding: 0 4px; }
+.demo-dot {
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--accent-edge);
+  background: transparent;
+  cursor: pointer;
+}
+.demo-dot.seen { background: var(--accent-dim); }
+.demo-dot.active { background: var(--accent); border-color: var(--accent); }
+
+.demo-cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1001;
+  pointer-events: none;
+  transition-property: transform;
+  transition-timing-function: cubic-bezier(0.3, 0.7, 0.2, 1);
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5));
+  animation: demo-fade 160ms ease-out;
+}
+@keyframes demo-fade { from { opacity: 0; } to { opacity: 1; } }
+.demo-cursor svg { display: block; margin: -2px 0 0 -2px; }
+.demo-ripple {
+  position: absolute;
+  left: -14px;
+  top: -14px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  animation: demo-ripple 500ms ease-out forwards;
+}
+@keyframes demo-ripple {
+  from { transform: scale(0.3); opacity: 1; }
+  to { transform: scale(1.6); opacity: 0; }
+}
+
+.demo-spot {
+  position: fixed;
+  z-index: 999;
+  pointer-events: none;
+  border: 2px solid var(--accent);
+  border-radius: 10px;
+  box-shadow: 0 0 0 4px rgba(79, 143, 247, 0.25);
+  transition: left 200ms, top 200ms, width 200ms, height 200ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .demo-cursor, .demo-spot, .demo-bubble { transition: none; animation: none; }
+  .demo-ripple { animation: none; opacity: 0; }
+  .demo-drag { animation: none; }
+}

@@ -7,6 +7,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import dagre from "@dagrejs/dagre";
 import { KeyRound, Link2, ExternalLink, RotateCcw } from "lucide-react";
+import { QueryPending } from "../QueryPending";
 
 // The dynamic ERD: a live entity-relationship diagram over
 // Unity Catalog metadata, served by GET /api/data-model/erd. The curated star
@@ -239,7 +240,7 @@ function DataModelInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [erd, showHistory, fitView]);
 
-  if (loading && !erd) return <div className="loading">Loading data model…</div>;
+  if (loading && !erd) return <QueryPending lines={4} />;
   if (error) return <div className="error">{error}</div>;
   if (!erd || erd.tables.length === 0) return <div className="empty-state">No tables found for this layer.</div>;
 

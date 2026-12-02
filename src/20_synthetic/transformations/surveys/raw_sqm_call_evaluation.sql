@@ -7,7 +7,12 @@
 -- issue get resolved without a callback/transfer? FCR is computed
 -- deterministically from the parent interaction's disposition_code.
 --
--- ~16K rows (5% of 327K Genesys interactions).
+-- Evaluates a 5% sample of Genesys interactions.
+
+-- Notes:
+-- Scores derive from agent quality (some agents are systematically better,
+-- via xxhash on agent_id) and call complexity (complaints score lower,
+-- routine inquiries higher).
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_sqm_call_evaluation (
   CONSTRAINT non_null_evaluation_id  EXPECT (evaluation_id IS NOT NULL),
@@ -19,7 +24,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_sqm_call_evaluation (
     AND total_score BETWEEN 0 AND 100
   )
 )
-COMMENT 'SQM call evaluations. CSR-specific QA scorecards on a 5% sample of Genesys voice interactions. Headline metric: FCR (first-call resolution). Scores derive from agent quality (some agents are systematically better - encoded via xxhash on agent_id) + call complexity (complaints score lower; routine inquiries score higher). PK: evaluation_id. FK: interaction_id -> raw_interaction.'
+COMMENT 'One row per quality-assurance evaluation of a contact-center voice call (SQM scorecard), on a sample of calls. Headline measure: first-call resolution.'
 AS
 
 WITH

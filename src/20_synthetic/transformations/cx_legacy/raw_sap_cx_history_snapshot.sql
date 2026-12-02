@@ -7,18 +7,20 @@
 -- Type 6 SCD pattern: same customer appears in many rows, one per
 -- snapshot, with attribute values reflecting that point in time.
 --
--- ~30K customer sample × 12 quarterly snapshots (2014 Q1 - 2016 Q4)
--- = ~360K rows.
+-- One sampled customer population × 12 quarterly snapshots (2014 Q1 - 2016 Q4).
 --
 -- Attributes mirror SAP CRM's customer record (segmentation, satisfaction
 -- tier, churn risk score, LTV estimate, marketing flags).
+
+-- Notes:
+-- Only customers in the demo population are included.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_sap_cx_history_snapshot (
   CONSTRAINT non_null_snapshot_id  EXPECT (snapshot_id IS NOT NULL),
   CONSTRAINT non_null_customer_id  EXPECT (customer_id IS NOT NULL),
   CONSTRAINT valid_snapshot_date   EXPECT (snapshot_date BETWEEN DATE'2014-01-01' AND DATE'2016-12-31')
 )
-COMMENT 'SAP CX history snapshots, quarterly 2014-2016 (legacy era before Qualtrics). Type 6 SCD: same customer in many rows. ~360K rows. Demonstrates the lakehouse pattern of absorbing deprecated-platform data without forcing schema unification. PK: snapshot_id. FK: customer_id -> raw_customer (only includes customers in the demo population).'
+COMMENT 'One row per customer and quarter, 2014-2016: customer-experience snapshots from the legacy SAP CRM, kept from before the move to Qualtrics.'
 AS
 
 WITH

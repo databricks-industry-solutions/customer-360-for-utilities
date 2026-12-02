@@ -12,6 +12,9 @@
 -- dim_service_agreement) get it correctly time-varying. Grain: (service_point_id,
 -- date_key). premise_id is carried because it's a structural, non-temporal
 -- property of the usage point (a usage point's premise never changes).
+--
+-- midday_kwh and min_hour_kwh are derivable from any hourly AMI feed, so a real
+-- utility's data drops in.
 
 CREATE OR REFRESH MATERIALIZED VIEW fact_meter_readings_daily (
   CONSTRAINT non_null_service_point_id EXPECT (service_point_id IS NOT NULL),
@@ -21,7 +24,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_meter_readings_daily (
   CONSTRAINT fk_fmrd_service_point FOREIGN KEY (service_point_id) REFERENCES dim_service_point (service_point_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fmrd_date FOREIGN KEY (date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY
 )
-COMMENT 'Daily meter readings, aggregated from the hourly AMI fact. Grain: (service_point_id, date_key) — physical only, no account_id/customer_id (see fact_meter_readings_monthly for as-of account/customer attribution). Carries premise_id (a structural, non-temporal property of the usage point). Component channels: kwh_base, kwh_ev, kwh_pv, kwh_hp, kwh_tstat_savings. Joins dim_service_point / dim_premise by id and dim_date by date_key. midday_kwh / min_hour_kwh are derivable from any hourly AMI feed (real-utility drop-in contract).'
+COMMENT 'One row per service point per day: kWh delivered and received, split into base load, EV, PV, heat pump and thermostat savings.'
 AS
 
 WITH up_attr AS (

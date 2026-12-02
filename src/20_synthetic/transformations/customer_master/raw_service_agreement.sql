@@ -9,7 +9,8 @@
 --     res_d3 (low-income) — switched INTO that rate from res_d1 mid-window. They
 --     get a SECOND, earlier, terminated agreement on res_d1 (effective from the
 --     tenancy start to the switch date), so the account↔rate relationship is
---     captured over time.
+--     captured over time. A switcher's tenancy that closed before the switch
+--     (a mover's origin premise) stays on res_d1 throughout.
 --   • ACCOUNT REASSIGNMENT — one account (from raw_account_reassignment) has its
 --     single current agreement split at transfer_date into a pre-transfer row
 --     (from_customer, terminated at transfer_date) and a post-transfer row
@@ -32,6 +33,9 @@
 -- premise's 2-5 sub-metered service points each get
 -- their own agreement under the same account.
 
+-- Notes:
+-- agreement_seq orders an account's agreements over time.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_service_agreement (
   CONSTRAINT non_null_service_agreement_id EXPECT (service_agreement_id IS NOT NULL),
   CONSTRAINT non_null_account_id           EXPECT (account_id IS NOT NULL),
@@ -39,7 +43,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_service_agreement (
   CONSTRAINT valid_status                  EXPECT (status IN ('active','terminated','suspended')),
   CONSTRAINT term_after_effective          EXPECT (termination_date IS NULL OR termination_date >= effective_date)
 )
-COMMENT 'Service Agreement — CIM ServiceAgreement linking an account to a service point under a rate schedule for a date range (effective-dated). Rate switchers carry a prior terminated agreement on res_d1 plus the current agreement. One account carries a mid-window ownership transfer: its agreement is split at the transfer date into a pre-transfer row (prior customer) and a post-transfer row (current customer), producing customer_changed_mid_month=true in the monthly AMI fact for that month. is_current marks the live agreement; agreement_seq orders an account''s agreements over time. PK: service_agreement_id. FK: account_id -> customer_account.account_id, service_point_id -> raw_service_point.service_point_id.'
+COMMENT 'One row per service agreement: an account served at a service point on a rate schedule for a date range. Rate switchers and account transfers have more than one.'
 AS
 
 WITH base AS (
@@ -67,9 +71,15 @@ WITH base AS (
   WHERE ca.account_group <> 'corporate_parent'
 ),
 
+-- A tenancy splits at the switch only if the switch falls inside it. A mover's
+-- closed origin tenancy that ended on or before the switch was on res_d1 the
+-- whole time: one agreement, no split.
 flagged AS (
   SELECT *,
-    (is_switch_candidate AND link_start_date < switch_date) AS is_switcher
+    (is_switch_candidate AND link_start_date < switch_date
+       AND (link_end_date IS NULL OR switch_date < link_end_date)) AS is_switcher,
+    (is_switch_candidate AND link_end_date IS NOT NULL
+       AND link_end_date <= switch_date)                            AS is_pre_switch
   FROM base
 ),
 
@@ -77,7 +87,7 @@ current_agr AS (
   SELECT
     md5(CONCAT(account_id, '_', service_point_id, '_agr_cur'))       AS service_agreement_id,
     account_id, service_point_id, premise_id, customer_id,
-    current_rate                                                  AS rate_schedule,
+    CASE WHEN is_pre_switch THEN 'res_d1' ELSE current_rate END    AS rate_schedule,
     CASE WHEN is_switcher THEN switch_date ELSE link_start_date END AS effective_date,
     link_end_date                                                 AS termination_date,
     CASE

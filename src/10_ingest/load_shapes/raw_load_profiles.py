@@ -13,18 +13,19 @@ from pyspark import pipelines as dp
 from pyspark.sql import functions as F
 
 
+# Notes:
+# ResStock (residential) and ComStock (commercial) 2024 baseline, pruned to the
+# electricity end-use columns (out_electricity_*): the demo only consumes
+# electricity load shapes (see raw_meter_readings.sql), so the gas, propane,
+# fuel-oil, emissions and loads out_* columns are dropped here rather than
+# carried through the unpivot in raw_load_profiles_tidy. Source: OEDI S3
+# bucket (oedi-data-lake).
 @dp.materialized_view(
     name="raw_load_profiles",
     comment=(
-        "Wide-format NREL End-Use Load Profiles for US Building Stock. "
-        "Contains ResStock (residential) and ComStock (commercial) 2024 "
-        "baseline data, pruned to electricity end-use columns only "
-        "(out_electricity_*) — the demo only ever consumes electricity load "
-        "shapes (see raw_meter_readings.sql); the gas/propane/fuel-oil/"
-        "emissions/loads out_* columns are dropped here rather than carried "
-        "through unpivoting in raw_load_profiles_tidy. "
-        "Column names sanitised (dots replaced with underscores). "
-        "Source: OEDI S3 bucket (oedi-data-lake)."
+        "One row per building type, state and 15-minute interval: NREL "
+        "ResStock/ComStock 2024 baseline electricity load shapes, one column "
+        "per end use."
     ),
 )
 def load_profiles():

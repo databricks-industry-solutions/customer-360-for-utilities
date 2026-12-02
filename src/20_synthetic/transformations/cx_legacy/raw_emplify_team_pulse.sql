@@ -1,5 +1,5 @@
--- Emplify Team Pulse — weekly team-level pulse surveys. 10 teams × ~104
--- weeks = ~1,040 rows. Pulse score is a roll-up of the team's individual
+-- Emplify Team Pulse — weekly team-level pulse surveys, one row per team per
+-- week. Pulse score is a roll-up of the team's individual
 -- agent engagement plus a "topic of the week" prompt response.
 --
 -- Real Emplify cycles a different topic each week (workload, recognition,
@@ -10,7 +10,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_emplify_team_pulse (
   CONSTRAINT non_null_team_id   EXPECT (team_id IS NOT NULL),
   CONSTRAINT valid_pulse_score  EXPECT (pulse_score BETWEEN 0 AND 100)
 )
-COMMENT 'Emplify weekly team-level pulse surveys. ~1,040 rows (10 teams x 104 weeks). pulse_score blends the team baseline (from agent engagement) with week-specific topic response. PK: pulse_id.'
+COMMENT 'One row per contact-center team and week: Emplify pulse-survey results.'
 AS
 
 WITH

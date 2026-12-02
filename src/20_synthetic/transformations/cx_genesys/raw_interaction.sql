@@ -15,6 +15,10 @@
 --
 -- Disposition codes use Genesys-style snake_case classifications.
 
+-- Notes:
+-- Current customers only (prior customers excluded), each joined to the
+-- customer's single primary account.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_interaction (
   CONSTRAINT non_null_interaction_id EXPECT (interaction_id IS NOT NULL),
   CONSTRAINT non_null_customer_id    EXPECT (customer_id IS NOT NULL),
@@ -22,7 +26,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_interaction (
   CONSTRAINT valid_media_type EXPECT (media_type IN ('voice','chat','email','sms')),
   CONSTRAINT valid_direction  EXPECT (direction IN ('inbound','outbound'))
 )
-COMMENT 'Interaction — Genesys Cloud-shaped contact center session export. ~200-300K rows over 2017+2018. Complaint-linked interactions plus routine inquiry traffic at 3-4x complaint volume (current customers only; prior-customer customers excluded, joined to the customer''s single primary account). PK: interaction_id. FK: customer_id -> raw_customer. complaint_id -> raw_customer_complaint_event when applicable.'
+COMMENT 'One row per contact-center interaction (call, chat, email or SMS), in the shape of a Genesys Cloud export. Covers complaints and routine inquiries from current customers.'
 AS
 
 WITH
@@ -86,12 +90,25 @@ customer_months AS (
     abs(xxhash64(c.customer_id, y.year, m.month, 'inq_count', ${random_seed}))
       / CAST(9223372036854775807 AS DOUBLE)                          AS r_count
   FROM ${customer_master_schema}.raw_customer c
+  -- Standard/corporate_parent accounts only (no chain fan-out). A customer can
+  -- hold two (relocation, second home); the QUALIFY below keeps one per month.
   JOIN ${customer_master_schema}.raw_customer_account a
     ON a.customer_id = c.customer_id
-   AND a.account_group IN ('standard','corporate_parent')   -- exactly one account per current customer (no chain fan-out)
+   AND a.account_group IN ('standard','corporate_parent')
   CROSS JOIN years y
   CROSS JOIN months m
   WHERE NOT c.is_prior_customer                              -- current customers only
+  -- One account per customer-month: the newest account opened by month end
+  -- (so pre-move months stay on the old account), else the earliest. Without
+  -- it a two-account customer drew every month twice and duplicated the ids.
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY c.customer_id, y.year, m.month
+    ORDER BY
+      CASE WHEN a.account_opened_date <= LAST_DAY(MAKE_DATE(y.year, m.month, 1)) THEN 0 ELSE 1 END,
+      CASE WHEN a.account_opened_date <= LAST_DAY(MAKE_DATE(y.year, m.month, 1)) THEN a.account_opened_date END DESC,
+      a.account_opened_date,
+      a.account_id
+  ) = 1
 ),
 
 -- Inquiries per (customer, month). Base rate ~0.15 baseline, biased by archetype.

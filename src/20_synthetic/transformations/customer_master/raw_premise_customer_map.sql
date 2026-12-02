@@ -36,6 +36,11 @@
 --
 -- Determinism via hash(premise_id, '<purpose>', seed).
 
+-- Notes:
+-- is_hero_chain / hero_chain_ordinal (column names) mark promoted chains:
+-- ~30% of chains are promoted to the two-tier hierarchy
+-- (commercial_parent → commercial_subsidiary); the rest stay commercial_chain.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_premise_customer_map (
   CONSTRAINT non_null_premise_id  EXPECT (premise_id IS NOT NULL),
   CONSTRAINT non_null_customer_id EXPECT (current_customer_id IS NOT NULL),
@@ -43,7 +48,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_premise_customer_map (
     customer_type IN ('residential','commercial_standalone','commercial_chain','commercial_subsidiary')
   )
 )
-COMMENT 'Internal helper — the single source of the premise→customer assignment (commercial-chain grouping + residential turnover + relocations + residential second homes). One row per premise. Read by customer, customer_account, account_premise_link and service_agreement so the decoupling rules live in one place. current_customer_id is the billed party during the display window; prior_customer_id (when has_prior_customer) is the household that moved out. mover_pair_premise_id/relocation_date identify the ~5% of premises paired into an in-window relocation. second_home_primary_premise_id is non-null for a second-home secondary — that premise shares its current_customer_id with the primary. is_hero_chain/hero_chain_ordinal: ~30% of chains are promoted to the two-tier hierarchy (commercial_parent → commercial_subsidiary); the rest remain commercial_chain. PK: premise_id. FK: premise_id -> premises.'
+COMMENT 'One row per premise: its current customer and, after turnover, the previous one, plus chain, relocation and second-home pairings. Generator helper that the customer tables read.'
 AS
 
 -- ── Effective population counts (computed in-SQL so scale self-adjusts) ─────
@@ -122,7 +127,7 @@ chain_blocks AS (
 -- Assign commercial premises to chain groups.
 -- A premise is claimed if its cr falls within any seed's block.
 -- Tie-break: lowest seed_cr wins (ensures no premise is double-assigned).
--- chain_key and all hero logic are keyed purely on claimed_by_seed_cr.
+-- chain_key and the chain-promotion logic are keyed purely on claimed_by_seed_cr.
 commercial_chain_assignment AS (
   SELECT
     cr.premise_id,
@@ -238,9 +243,9 @@ mover_lookup AS (
 
 -- ── Final assembly ────────────────────────────────────────────────────────────
 --
--- Hero-chain flags. ~30% of commercial multi-site chains are promoted
+-- Promoted-chain flags. ~30% of commercial multi-site chains are promoted
 -- to the two-tier hierarchy (commercial_parent → commercial_subsidiary); the
--- remaining ~70% stay as commercial_chain. Hero ordinal (0, 1, or 2) drives
+-- remaining ~70% stay as commercial_chain. The ordinal (0, 1, or 2) drives
 -- the parent org name mapping in raw_customer.sql.
 SELECT
   a.premise_id,
@@ -253,7 +258,7 @@ SELECT
     THEN md5(CONCAT('CHAIN_SEED_', CAST(cca.claimed_by_seed_cr AS STRING)))
     ELSE CAST(NULL AS STRING)
   END                                                                AS chain_key,
-  -- is_hero_chain: true for ~30% of chain premises (deterministic per chain_key).
+  -- is_hero_chain: true for ~30% of chain premises (deterministic per chain_key); the promoted-chain flag.
   CASE
     WHEN cca.claimed_by_seed_cr IS NOT NULL
          AND abs(xxhash64(
@@ -262,7 +267,7 @@ SELECT
     THEN true
     ELSE false
   END                                                                AS is_hero_chain,
-  -- hero_chain_ordinal: 0, 1, or 2 for hero chains; NULL otherwise.
+  -- hero_chain_ordinal: 0, 1, or 2 for promoted chains; NULL otherwise.
   CASE
     WHEN cca.claimed_by_seed_cr IS NOT NULL
          AND abs(xxhash64(

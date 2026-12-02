@@ -21,7 +21,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_digital_engagement (
   CONSTRAINT fk_fde_account FOREIGN KEY (account_id) REFERENCES dim_account (account_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fde_date FOREIGN KEY (event_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY
 )
-COMMENT 'Digital engagement fact - unified portal sessions + digital events. Key columns (customer_id, account_id) are durable BIGINT keys.'
+COMMENT 'One row per portal session or digital event, such as a payment or a paperless enrollment.'
 AS
 
 -- Portal sessions as one event_type.

@@ -15,7 +15,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_assistance_enrollment (
   CONSTRAINT fk_fae_customer FOREIGN KEY (customer_id) REFERENCES dim_customer (customer_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fae_date FOREIGN KEY (enrollment_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY
 )
-COMMENT 'Assistance enrollment fact - unified LIHEAP + payment plans + critical care. customer_id is a durable BIGINT key.'
+COMMENT 'One row per assistance enrollment: LIHEAP, payment plans and critical-care registration.'
 AS
 
 -- LIHEAP
@@ -60,9 +60,9 @@ SELECT
   ccr.medical_equipment_type                                          AS program_subtype,
   CAST(NULL AS DOUBLE)                                                AS benefit_amount_usd,
   CASE
-    -- As-of the demo's frozen "now" (2018-12-31), matching every other curated
-    -- table; CURRENT_DATE() would mark every 2017-2018 registration lapsed.
-    WHEN ccr.expiration_date >= DATE'2018-12-31' THEN 'active'
+    -- Status as of the dataset's as_of_date, like every other curated table;
+    -- CURRENT_DATE() would mark every historical registration lapsed.
+    WHEN ccr.expiration_date >= DATE'${as_of_date}' THEN 'active'
     ELSE                                              'lapsed'
   END                                                                AS status,
   ccr.outage_notification_preference                                  AS detail_attr,

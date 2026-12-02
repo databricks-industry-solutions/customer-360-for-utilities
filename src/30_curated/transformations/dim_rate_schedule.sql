@@ -14,7 +14,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_rate_schedule (
   demand_charge_per_kw  DOUBLE,
   description           STRING
 )
-COMMENT 'Rate Schedule dimension. Static catalog of the rate codes used in the demo with pricing details that match the rate math in raw_customer_billing. rate_schedule_id is the natural-code key (res_d1, res_d8_ev, com_d4, ...).'
+COMMENT 'One row per rate schedule used in the demo (e.g. res_d1, res_d8_ev, com_d4), with its pricing.'
 AS
 SELECT
   rate_schedule_id,

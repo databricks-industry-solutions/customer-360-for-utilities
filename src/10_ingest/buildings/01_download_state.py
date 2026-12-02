@@ -64,7 +64,7 @@ print(f"Geoids:      {_geoids or 'all'}")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 0: Skip-if-exists scope check
+# MAGIC ## Step 0: Skip-if-exists scope check
 
 # COMMAND ----------
 
@@ -143,7 +143,7 @@ parquet_path = os.path.join(work_dir, f"{safe_state}.parquet")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 1: Download the state deliverable zip from S3
+# MAGIC ## Step 1: Download the state deliverable zip from S3
 
 # COMMAND ----------
 
@@ -172,7 +172,7 @@ print(f"Downloaded {zip_mb:.1f} MB in {time.time() - t0:.0f}s")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 2: Extract GDB
+# MAGIC ## Step 2: Extract GDB
 
 # COMMAND ----------
 
@@ -198,7 +198,7 @@ print(f"GDB: {gdb_path}")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 3: GDB → Parquet (pyogrio Arrow stream)
+# MAGIC ## Step 3: GDB → Parquet (pyogrio Arrow stream)
 # MAGIC
 # MAGIC pyogrio reads OpenFileGDB directly without a system GDAL install, and
 # MAGIC returns geometry as a WKB binary column that survives a parquet
@@ -237,7 +237,7 @@ shutil.rmtree(extract_dir, ignore_errors=True)
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 4: Copy parquet to UC volume
+# MAGIC ## Step 4: Copy parquet to UC volume
 # MAGIC
 # MAGIC The sequential `shutil.copy2` avoids the FUSE write quirks of writing
 # MAGIC pyarrow output directly to /Volumes/.

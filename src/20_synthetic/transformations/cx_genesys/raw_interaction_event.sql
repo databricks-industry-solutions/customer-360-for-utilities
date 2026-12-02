@@ -23,7 +23,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_interaction_event (
     'transfer','acw_started','wrap_completed'
   ))
 )
-COMMENT 'Interaction Event — Genesys interaction timeline rows. One row per state transition within an interaction. ~5-7 events per session. PK: event_id. FK: interaction_id -> interaction.interaction_id.'
+COMMENT 'One row per state change within a contact-center interaction (queued, answered, hold, transfer, wrap-up).'
 AS
 
 WITH

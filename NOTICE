@@ -24,7 +24,7 @@ under the [MIT License](https://opensource.org/licenses/MIT).
 - **@deck.gl/core** — https://github.com/visgl/deck.gl — Copyright Vis.gl contributors.
 - **@deck.gl/layers** — https://github.com/visgl/deck.gl — Copyright Vis.gl contributors.
 - **@deck.gl/geo-layers** — https://github.com/visgl/deck.gl — Copyright Vis.gl contributors.
-- **@deck.gl/mapbox** — https://github.com/visgl/deck.gl — Copyright Vis.gl contributors.
+- **@deck.gl/maplibre** — https://github.com/visgl/deck.gl — Copyright Vis.gl contributors.
 - **@deck.gl/extensions** — https://github.com/visgl/deck.gl — Copyright Vis.gl contributors.
 - **@deck.gl/aggregation-layers** — https://github.com/visgl/deck.gl — Copyright Vis.gl contributors.
 - **react-map-gl** — https://github.com/visgl/react-map-gl — Copyright Vis.gl contributors. This contains code from MapboxGL-js. Copyright (c) 2014, Mapbox.
@@ -38,6 +38,7 @@ under the [MIT License](https://opensource.org/licenses/MIT).
 - **tsx** — https://github.com/privatenumber/tsx — Hiroki Osame <hiroki.osame@gmail.com>
 - **tsdown** — https://github.com/rolldown/tsdown — Copyright (c) 2025-present VoidZero Inc. & Contributors; Copyright (c) 2024 Kevin Deng (https://github.com/sxzz)
 - **pyogrio** — https://github.com/geopandas/pyogrio — Copyright (c) 2020-2024 Brendan C. Ward and pyogrio contributors
+- **tangrams/icons** (basemap sprites, via protomaps/basemaps-assets) — https://github.com/tangrams/icons — Copyright (c) 2016 Mapzen
 
 ## Apache License 2.0
 
@@ -58,6 +59,8 @@ This Software contains code from the following open source projects, licensed
 under the [BSD 3-Clause License](https://opensource.org/license/bsd-3-clause).
 
 - **maplibre-gl** — https://github.com/maplibre/maplibre-gl-js — Copyright (c) 2023, MapLibre contributors
+- **pmtiles** — https://github.com/protomaps/PMTiles — Copyright (c) 2021, Protomaps LLC
+- **@protomaps/basemaps** — https://github.com/protomaps/basemaps — Copyright (c) 2021, Protomaps LLC
 - **pandas** — https://github.com/pandas-dev/pandas — Copyright (c) 2008-2011, AQR Capital Management, LLC, Lambda Foundry, Inc. and PyData Development Team; Copyright (c) 2011-2026, Open source contributors.
 - **numpy** — https://github.com/numpy/numpy — Copyright (c) 2005-2025, NumPy Developers.
 - **scikit-learn** — https://github.com/scikit-learn/scikit-learn — Copyright (c) 2007-2026 The scikit-learn developers.
@@ -69,3 +72,23 @@ under the [ISC License](https://opensource.org/licenses/ISC).
 
 - **lucide-react** — https://github.com/lucide-icons/lucide — Copyright (c) 2026 Lucide Icons and Contributors
 - **yaml** — https://github.com/eemeli/yaml — Copyright Eemeli Aro <eemeli@gmail.com>
+
+## SIL Open Font License 1.1
+
+This Software includes glyphs from the following fonts, licensed under the
+[SIL Open Font License 1.1](https://openfontlicense.org) (full text in
+app/client/public/basemap/fonts/OFL.txt).
+
+- **Noto Sans** (via protomaps/basemaps-assets) — https://github.com/notofonts/latin-greek-cyrillic — Copyright 2022 The Noto Project Authors
+
+## Map data
+
+The basemap the app serves is built by the basemap_refresh job, not shipped
+in this repository: streets and labels from OpenStreetMap data, and the
+Terrain layer from Mapterhorn elevation data.
+
+- **OpenStreetMap** — https://www.openstreetmap.org/copyright — © OpenStreetMap contributors, available under the Open Database License (ODbL)
+- **Protomaps planet builds** — https://build.protomaps.com
+- **Mapterhorn** — https://mapterhorn.com/attribution — terrain tiles combining the open elevation sources listed there, each under its own license. For the US:
+  - **USGS 3DEP** (1 m and 1/3 arc-second DEMs) — U.S. Geological Survey, public domain (U.S. Government work)
+  - **Copernicus GLO-30** — © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA; all rights reserved

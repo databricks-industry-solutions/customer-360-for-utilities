@@ -20,6 +20,9 @@ app/package-lock.json
 # sourced by app/scripts/{stage-deploy,grant-permissions}.sh so personal
 # environment ids stay out of the public repo; committed defaults are neutral.
 app/scripts/dev-env.sh
+# Per-maintainer bundle targets (real workspace hosts / warehouse ids), pulled in
+# by the `targets.local/*.yml` include glob in databricks.yml.
+targets.local/
 
 # Databricks bundle state
 .databricks/
@@ -36,7 +39,14 @@ app/scripts/dev-env.sh
 # ai-dev-kit skill copies — scoped to skills/ so real .github workflows or
 # templates can still be tracked.
 .ai-dev-kit/
-.claude/
+# .claude/ is local tooling, except the team review-gate hook (settings.json +
+# hooks/), which is shared. Machine-specific settings live in the gitignored
+# .claude/settings.local.json.
+.claude/*
+!.claude/settings.json
+!.claude/hooks/
+# Nested .claude/ dirs (Claude Code run from a subfolder) stay fully ignored.
+*/**/.claude/
 .cursor/
 .agents/
 .codex/
@@ -56,3 +66,7 @@ __pycache__/
 experiments/token_efficiency/.venv/
 experiments/token_efficiency/mlflow.db
 experiments/token_efficiency/run_*.log
+
+# Playwright run output
+app/test-results/
+app/playwright-report/

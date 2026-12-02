@@ -18,7 +18,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_weather_hourly (
   CONSTRAINT non_null_timestamp EXPECT (timestamp_utc IS NOT NULL),
   CONSTRAINT non_negative_ghi EXPECT (ghi_w_m2 IS NULL OR ghi_w_m2 >= 0)
 )
-COMMENT 'NREL End-Use Load Profiles AMY2018 weather (OEDI public S3, keyless). One row per (geoid, timestamp_utc) hourly. PK: (geoid, timestamp_utc). timestamp_utc is actually local standard time (see header note) to stay clock-aligned with raw_meter_readings AMY hours. Source: https://data.openei.org/submissions/4520.'
+COMMENT 'One row per county and hour of 2018 actual weather (NREL End-Use Load Profiles, AMY2018). Times are local standard time.'
 AS
 SELECT
   -- GISJOIN filename encoding: G + 2-digit state FIPS + 0 + 3-digit county

@@ -71,7 +71,7 @@ CREATE OR REFRESH MATERIALIZED VIEW bridge_customer_hierarchy (
   CONSTRAINT fk_bch_parent FOREIGN KEY (parent_customer_id) REFERENCES dim_customer (customer_id) RELY,
   CONSTRAINT fk_bch_child  FOREIGN KEY (child_customer_id)  REFERENCES dim_customer (customer_id) RELY
 )
-COMMENT 'Customer hierarchy bridge — one row per (parent, child) commercial-party relationship. A subset of multi-site chains are promoted to named parent organisations: each gets a premise-less commercial_parent customer while its existing chain customer becomes commercial_subsidiary. valid_from/valid_to record the relationship window (half-open; valid_to NULL = currently active). is_current=true where valid_to IS NULL. FK both sides into dim_customer. See the file header for the reusable portfolio resolver CTE pattern.'
+COMMENT 'One row per parent organization and subsidiary customer, with the dates the relationship was in effect. Parents are commercial_parent customers with no premises of their own.'
 AS
 
 SELECT

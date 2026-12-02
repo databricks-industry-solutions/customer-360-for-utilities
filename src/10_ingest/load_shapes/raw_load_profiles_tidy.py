@@ -13,14 +13,13 @@ from pyspark import pipelines as dp
 from pyspark.sql import functions as F
 
 
+# Notes:
+# NULL values are excluded. Source: OEDI S3 bucket (oedi-data-lake).
 @dp.materialized_view(
     name="raw_load_profiles_tidy",
     comment=(
-        "Tidy (long) format NREL End-Use Load Profiles. "
-        "Each row is one load-shape measurement: the out_* columns from the "
-        "wide-format table are unpivoted into load_shape (name) and value "
-        "(numeric) columns. NULL values are excluded. "
-        "Source: OEDI S3 bucket (oedi-data-lake)."
+        "One row per building type, state, 15-minute interval and electricity "
+        "end use: the load shapes in long form."
     ),
 )
 def load_profiles_tidy():

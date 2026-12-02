@@ -12,14 +12,28 @@
 // there's no SP or forwarded header — set DATABRICKS_HOST + DATABRICKS_TOKEN
 // (e.g. `databricks auth token`) when running `npm run dev`.
 
-import { Plugin, toPlugin, type IAppRouter } from "@databricks/appkit";
+import type { GenieLogic } from "../client/src/genieTypes";
+import { Plugin, toPlugin, type IAppRouter, type PluginManifest } from "@databricks/appkit";
 import type { Request, Response } from "express";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { sendJson } from "./compressJson";
+import { signCohortSql } from "./cohortSig";
+import { FOCUS_SQL_MAX } from "../client/src/focusLimits";
 import { resolveHost, resolveToken, runStatement, resolveCatalog, resolveSchema, sleep } from "./dbx";
 
-const POLL_INTERVAL_MS = 1500;
-const POLL_TIMEOUT_MS = 90_000;
+// Poll every 1 s, backing off to 5 s (Genie's guidance is 1–5 s with
+// backoff). Answers usually land in 10–40 s. The wait stays under the Apps
+// proxy's request limit, so the app's own timeout message is what shows.
+const POLL_INTERVAL_MS = 1000;
+const POLL_INTERVAL_MAX_MS = 5000;
+const POLL_TIMEOUT_MS = 100_000;
+// Genie ids (conversation, message, attachment) are hex; inlined into paths.
+const GENIE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+// Polling gave up; the conversation (and its still-running message) stay usable.
+class GenieTimeout extends Error {
+  constructor(readonly conversationId?: string) { super("Genie timed out"); }
+}
 const GENIE_ROW_CAP = 5000; // Genie's default query-result cap
 
 // Hard cap on a client-supplied /points `limit` — keep in sync with
@@ -41,18 +55,23 @@ const POINTS_HARD_CAP = 35000;
 // launch command, so only the :params remain to fill here.
 const QUERY_CACHE = new Map<string, string>();
 const schema = resolveSchema();
-function loadQuery(name: string): string {
+export function loadQuery(name: string): string {
   let sql = QUERY_CACHE.get(name);
   if (sql === undefined) {
-    sql = readFileSync(join(process.cwd(), "config", "queries", `${name}.sql`), "utf8");
+    // In obo mode app.yaml renames every query file to <key>.obo.sql (that is
+    // how AppKit's analytics plugin picks the viewer lane); read either name.
+    const dir = join(process.cwd(), "config", "queries");
+    const obo = join(dir, `${name}.obo.sql`);
+    sql = readFileSync(existsSync(obo) ? obo : join(dir, `${name}.sql`), "utf8");
     QUERY_CACHE.set(name, sql);
   }
   return sql;
 }
 
-// SQL single-quoted string literal (doubles embedded quotes).
-function sqlStr(v: string): string {
-  return `'${v.replace(/'/g, "''")}'`;
+// SQL single-quoted string literal. Backslashes are doubled first: Databricks
+// SQL reads `\'` as an escaped quote, so quote-doubling alone can be undone.
+export function sqlStr(v: string): string {
+  return `'${v.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
 }
 
 // Replace each `:name` placeholder (word-boundary terminated, so `:east` never
@@ -73,32 +92,42 @@ function sanitizeFilterList(s?: string): string {
 }
 
 class GeniePlugin extends Plugin {
-  protected envVars: string[] = [];
+  static manifest = {
+    name: "genie",
+    displayName: "Ask the Map",
+    description: "Genie conversation, map cells and points routes.",
+    resources: { required: [], optional: [] },
+  } satisfies PluginManifest<"genie">;
+
   name = "genie";
 
   injectRoutes(router: IAppRouter): void {
     router.post("/ask", async (req: Request, res: Response) => {
       try {
-        const { question, conversationId, bounds, filters, sessionId } = (req.body ?? {}) as {
+        const { question, conversationId, sessionId } = (req.body ?? {}) as {
           question?: string;
           conversationId?: string;
-          bounds?: { south?: number; north?: number; west?: number; east?: number };
-          filters?: { customerClasses?: string; usageBands?: string; engagementTiers?: string; issueFlags?: string };
           sessionId?: string;
+          // false: Genie already has this focus cohort from an earlier message.
+          includeFocus?: boolean;
+          // The cohort sent earlier in this conversation no longer applies.
+          focusCleared?: boolean;
         };
         if (!question || typeof question !== "string") {
           res.status(400).json({ error: "Missing 'question'." });
           return;
         }
-        // Two layers of on-screen context get prepended to the question:
-        //  1. The focus cohort (if active) as a LABELED SEGMENT that Genie
-        //     defaults to, but can compare against / step outside of based on the
-        //     question's own wording — no rigid scope mode.
-        //  2. The viewport bounding box + active filters, so "these customers /
-        //     this area / here" resolves to the slice the user is looking at.
+        // The focus group (if active) is prepended as a labeled segment Genie
+        // defaults to, but can compare against or step outside of when the
+        // question says so.
         const catalog = resolveCatalog();
+        // A new conversation always gets the cohort; a follow-up only when it
+        // changed (Genie keeps the earlier message's context).
+        const focusContext = buildFocusContext(catalog, sessionId);
         const askQuestion =
-          buildFocusContext(catalog, sessionId) + buildMapContext(bounds, filters) + question;
+          (req.body?.includeFocus === false ? "" : focusContext) +
+          (req.body?.focusCleared && !sessionId ? FOCUS_CLEARED_NOTE : "") + question;
+        const questionIfNew = focusContext + question;
         const spaceId = process.env.DATABRICKS_GENIE_SPACE_ID;
         if (!spaceId) {
           res.status(500).json({ error: "DATABRICKS_GENIE_SPACE_ID is not configured." });
@@ -112,7 +141,7 @@ class GeniePlugin extends Plugin {
           });
           return;
         }
-        const result = await askGenie({ host, token, spaceId, question: askQuestion, conversationId });
+        const result = await askGenie({ host, token, spaceId, question: askQuestion, questionIfNew, conversationId });
         // Enrich the matched ids with positions + attributes here (the route
         // has no AppKit param/event size caps), so the client can render dots
         // without shipping the whole territory or a giant id parameter.
@@ -123,9 +152,71 @@ class GeniePlugin extends Plugin {
         }
         res.json(result);
       } catch (e) {
+        if (e instanceof GenieTimeout) {
+          res.status(504).json({ error: "Genie is still working on this. Try again in a minute, or ask a narrower question.", conversationId: e.conversationId });
+          return;
+        }
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/ask] error:", msg);
         res.status(500).json({ error: msg });
+      }
+    });
+
+    // Genie's own chart for an answer, as a PNG (download-visualization).
+    // Same identity that asked, so it can read the conversation.
+    router.get("/viz/:conversationId/:messageId/:attachmentId", async (req: Request, res: Response) => {
+      try {
+        const { conversationId, messageId, attachmentId } = req.params;
+        if (![conversationId, messageId, attachmentId].every((v) => GENIE_ID_RE.test(String(v)))) {
+          res.status(400).json({ error: "Invalid ids." });
+          return;
+        }
+        const spaceId = process.env.DATABRICKS_GENIE_SPACE_ID;
+        const host = resolveHost();
+        const token = await resolveToken(req, host);
+        if (!spaceId || !host || !token) { res.status(500).json({ error: "Genie is not configured." }); return; }
+        const r = await fetch(
+          `${host}/api/2.0/genie/spaces/${spaceId}/conversations/${conversationId}/messages/${messageId}/attachments/${attachmentId}/download-visualization`,
+          { headers: { Authorization: `Bearer ${token}` } });
+        if (!r.ok) { res.status(r.status === 404 ? 404 : 502).json({ error: "Chart unavailable." }); return; }
+        res.setHeader("Content-Type", r.headers.get("content-type") ?? "image/png");
+        // A message's chart doesn't change.
+        res.setHeader("Cache-Control", "private, max-age=86400");
+        res.send(Buffer.from(await r.arrayBuffer()));
+      } catch (e) {
+        console.error("[genie/viz] error:", e instanceof Error ? e.message : String(e));
+        if (!res.headersSent) res.status(502).json({ error: "Chart unavailable." });
+      }
+    });
+
+    // Thumbs up / down on an answer, stored on the Genie message (the space's
+    // monitoring and benchmarks read it).
+    router.post("/feedback", async (req: Request, res: Response) => {
+      try {
+        const { conversationId, messageId, rating, comment } = (req.body ?? {}) as Record<string, unknown>;
+        if (!GENIE_ID_RE.test(String(conversationId)) || !GENIE_ID_RE.test(String(messageId))
+          || !["POSITIVE", "NEGATIVE", "NONE"].includes(String(rating))
+          || (comment !== undefined && (typeof comment !== "string" || comment.length > 2000))) {
+          res.status(400).json({ error: "Invalid feedback." });
+          return;
+        }
+        const spaceId = process.env.DATABRICKS_GENIE_SPACE_ID;
+        const host = resolveHost();
+        const token = await resolveToken(req, host);
+        if (!spaceId || !host || !token) { res.status(500).json({ error: "Genie is not configured." }); return; }
+        const r = await fetch(
+          `${host}/api/2.0/genie/spaces/${spaceId}/conversations/${conversationId}/messages/${messageId}/feedback`,
+          { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ rating, ...(comment ? { comment } : {}) }) });
+        if (!r.ok) {
+          console.error("[genie/feedback]", r.status, (await r.text()).slice(0, 300));
+          res.status(502).json({ error: "Couldn't send feedback to Genie." });
+          return;
+        }
+        res.status(204).end();
+      } catch (e) {
+        console.error("[genie/feedback] error:", e instanceof Error ? e.message : String(e));
+        res.status(502).json({ error: "Couldn't send feedback to Genie." });
       }
     });
 
@@ -155,7 +246,7 @@ class GeniePlugin extends Plugin {
           limit: Number(b.limit) || 35000,
           sample: b.sample === "uniform" ? "uniform" : "attention",
         });
-        res.json({ customers, count: customers.length, total, sampled });
+        await sendJson(req, res, { customers, count: customers.length, total, sampled });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/points] error:", msg);
@@ -188,7 +279,7 @@ class GeniePlugin extends Plugin {
           sessionId: b.sessionId as string | undefined,
           grain: b.grain as string | undefined,
         });
-        res.json({ cells, count: cells.length });
+        await sendJson(req, res, { cells, count: cells.length });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/cells] error:", msg);
@@ -220,7 +311,7 @@ class GeniePlugin extends Plugin {
           issueFlags: b.issueFlags as string | undefined,
           grain: b.grain as string | undefined,
         });
-        res.json({ cells, count: cells.length });
+        await sendJson(req, res, { cells, count: cells.length });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/program-cells] error:", msg);
@@ -246,7 +337,7 @@ class GeniePlugin extends Plugin {
           south: Number(b.south), north: Number(b.north),
           west: Number(b.west), east: Number(b.east),
         });
-        res.json({ cells, count: cells.length });
+        await sendJson(req, res, { cells, count: cells.length });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/active-outage-cells] error:", msg);
@@ -270,7 +361,7 @@ class GeniePlugin extends Plugin {
           south: Number(b.south), north: Number(b.north),
           west: Number(b.west), east: Number(b.east),
         });
-        res.json({ points, count: points.length });
+        await sendJson(req, res, { points, count: points.length });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/active-outage-points] error:", msg);
@@ -307,6 +398,7 @@ class GeniePlugin extends Plugin {
           usageBands: b.usageBands as string | undefined,
           engagementTiers: b.engagementTiers as string | undefined,
           issueFlags: b.issueFlags as string | undefined,
+          complaintTheme: b.complaintTheme as string | undefined,
         });
         res.json(analytics);
       } catch (e) {
@@ -320,6 +412,7 @@ class GeniePlugin extends Plugin {
   getEndpoints() {
     return {
       ask: "/api/genie/ask", points: "/api/genie/points", group: "/api/genie/group",
+      viz: "/api/genie/viz", feedback: "/api/genie/feedback",
       cells: "/api/genie/cells", programCells: "/api/genie/program-cells",
       activeOutageCells: "/api/genie/active-outage-cells",
       activeOutagePoints: "/api/genie/active-outage-points",
@@ -340,12 +433,46 @@ interface AskResult {
   hasCustomerId: boolean;
   text?: string;
   sql?: string;
+  sqlSig?: string;
   // Result table (capped) so analytical / aggregate answers without a
   // customer_id column (e.g. "what are they complaining about") can still be
   // shown instead of being treated as an error.
   columns?: string[];
   rows?: (string | null)[][];
+  // How Genie answered: its explanation, steps and tables (the query
+  // attachment's thoughts), the SQL's row count, and the statement.
+  logic?: GenieLogic;
+  // Genie's chart for this answer (download-visualization), if it made one.
+  vizAttachmentId?: string;
+  suggestedQuestions?: string[];
+  // The conversation id sent was gone, so this answer started a new one.
+  restarted?: boolean;
 }
+
+
+// The query attachment's parts the app shows under "How Genie got this".
+export type { GenieLogic };
+export function genieLogic(q: any): GenieLogic {
+  const thoughts: any[] = Array.isArray(q?.thoughts) ? q.thoughts : [];
+  const thought = (t: string) => thoughts.find((x) => x?.thought_type === t)?.content as string | undefined;
+  const sourcing = thought("THOUGHT_TYPE_DATA_SOURCING");
+  const tables = sourcing
+    ? sourcing.split("\n").map((l) => l.replace(/^\s*[-*]\s*/, "").trim()).filter((l) => /^[\w.`-]+$/.test(l))
+    : undefined;
+  const meta = q?.query_result_metadata ?? {};
+  return {
+    description: q?.description ?? thought("THOUGHT_TYPE_DESCRIPTION"),
+    steps: thought("THOUGHT_TYPE_STEPS"),
+    tables: tables && tables.length ? tables : undefined,
+    sql: q?.query,
+    rowCount: typeof meta.row_count === "number" ? meta.row_count : undefined,
+    truncated: typeof meta.is_truncated === "boolean" ? meta.is_truncated : undefined,
+    statementId: q?.statement_id,
+  };
+}
+
+// Sent once after a cohort that Genie was told about is cleared.
+const FOCUS_CLEARED_NOTE = "[The focus cohort from earlier in this conversation no longer applies; answer across all customers unless the question says otherwise.]\n\n";
 
 // Columns every customer-point query returns (dots + tooltip + selection
 // panel). Assumes aliases a = dim_account, c = dim_customer, h3 = dim_premise_h3.
@@ -371,13 +498,31 @@ const POINT_COLS = `a.account_number, h3.premise_number, CAST(c.customer_id AS S
        ROUND(100 * cr.p_complaint_30d, 1) AS complaint_risk_pct,
        cr.risk_tier AS complaint_risk_tier,
        cr.top_category AS complaint_risk_category,
+       COALESCE(pcc.n_complaints, 0) AS premise_complaint_count_90d,
        ( ${ATTENTION_SCORE} ) AS attention_score`;
 
-// Every statement that selects POINT_COLS must include this join — the
+// Complaints in the 90-day window pinned to each premise (premise_id resolved),
+// keyed by premise_id. The premise-grain counterpart of
+// dim_customer.recent_complaint_count_90d: what the Premise inspector lists and
+// what the premise-grain complaint layer counts.
+// `theme` (already sanitized to [A-Za-z0-9_]) narrows it to one sub_category,
+// as the complaint layer does when a theme is selected.
+const PREMISE_COMPLAINTS_90D = (cc: string, theme?: string) => `
+      SELECT fc.premise_id, COUNT(*) AS n_complaints
+      FROM ${cc}.fact_customer_complaints fc
+      CROSS JOIN ${cc}.curated_demo_config cfg
+      WHERE fc.premise_id IS NOT NULL
+        AND fc.complaint_date BETWEEN DATE_SUB(cfg.as_of_date, cfg.complaint_window_days) AND cfg.as_of_date${theme ? `
+        AND fc.sub_category = '${theme}'` : ""}
+      GROUP BY fc.premise_id`;
+
+// Every statement that selects POINT_COLS must include these joins: the
 // predicted 30-day complaint risk (ml_complaint_predictor, latest cycle per
-// customer). LEFT JOIN so unscored customers still render as dots.
-const POINT_RISK_JOIN = (catalog: string, schema: string) =>
-  `\n    LEFT JOIN ${catalog}.${schema}.ml_complaint_risk_scores cr ON cr.customer_id = c.customer_id`;
+// customer) and the premise's pinned complaint count. LEFT JOINs so unscored
+// customers and complaint-free premises still render as dots.
+const POINT_JOINS = (catalog: string, schema: string, theme?: string) =>
+  `\n    LEFT JOIN ${catalog}.${schema}.ml_complaint_risk_scores cr ON cr.customer_id = c.customer_id` +
+  `\n    LEFT JOIN (${PREMISE_COMPLAINTS_90D(`${catalog}.${schema}`, theme)}) pcc ON pcc.premise_id = h3.premise_id`;
 
 // Genie session keys are uuid-ish; only inline safe chars into the preamble SQL.
 const FOCUS_SESSION_RE = /^[A-Za-z0-9_-]+$/;
@@ -408,43 +553,6 @@ function buildFocusContext(
     `focus) → answer at that scope instead.\n` +
     `- otherwise default to restricting to the cohort.`;
   return `[FOCUS COHORT — ${directive}]\n\n`;
-}
-
-// Build a natural-language preamble describing what the user is currently
-// looking at on the map (viewport bounding box + active filters), so phrases
-// like "these customers", "this area", "here" resolve to that slice. Returns
-// "" when there's no usable context (Genie then behaves as before).
-function buildMapContext(
-  bounds: { south?: number; north?: number; west?: number; east?: number } | undefined,
-  filters: { customerClasses?: string; usageBands?: string; engagementTiers?: string; issueFlags?: string } | undefined,
-): string {
-  const fin = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : null);
-  const parts: string[] = [];
-  const s = fin(bounds?.south), n = fin(bounds?.north), w = fin(bounds?.west), e = fin(bounds?.east);
-  if (s != null && n != null && w != null && e != null) {
-    parts.push(
-      `The user is viewing a specific area of the map. Phrases like "these customers", ` +
-        `"this area", "here", "the customers shown" and "on screen" refer to customers whose ` +
-        `premise (reach dim_premise_h3 via the current account: dim_customer → dim_account on customer_id ` +
-        `→ dim_premise_h3 on premise_id, with bridge_account_premise.is_current = true) is within latitude ${s.toFixed(5)} to ${n.toFixed(5)} ` +
-        `and longitude ${w.toFixed(5)} to ${e.toFixed(5)}. Unless the user explicitly asks to broaden ` +
-        `the scope, restrict the answer to customers inside that bounding box.`,
-    );
-  }
-  const toList = (v: unknown) =>
-    typeof v === "string" && v.trim() ? v.split(",").map((x) => x.trim()).filter(Boolean) : [];
-  const fl: string[] = [];
-  const classes = toList(filters?.customerClasses);
-  if (classes.length) fl.push(`customer_class in (${classes.join(", ")})`);
-  const usage = toList(filters?.usageBands);
-  if (usage.length) fl.push(`usage_band in (${usage.join(", ")})`);
-  const eng = toList(filters?.engagementTiers);
-  if (eng.length) fl.push(`engagement_tier in (${eng.join(", ")})`);
-  const flags = toList(filters?.issueFlags);
-  if (flags.length) fl.push(`issue flags active: ${flags.join(", ")}`);
-  if (fl.length) parts.push(`The map is also filtered to: ${fl.join("; ")}. Apply these as additional filters.`);
-
-  return parts.length ? `[MAP CONTEXT — ${parts.join(" ")}]\n\n` : "";
 }
 
 // Sanitize a comma list to safe tokens (defends the inlined SQL below).
@@ -587,7 +695,7 @@ async function fetchMapPoints(args: {
     FROM ${catalog}.${schema}.dim_premise_h3 h3
     JOIN ${catalog}.${schema}.bridge_account_premise b ON b.premise_id = h3.premise_id AND b.is_current
     JOIN ${catalog}.${schema}.dim_account a ON a.account_id = b.account_id
-    JOIN ${catalog}.${schema}.dim_customer c ON c.customer_id = b.customer_id${POINT_RISK_JOIN(catalog, schema)}${prog.joins}${focusJoin}
+    JOIN ${catalog}.${schema}.dim_customer c ON c.customer_id = b.customer_id${POINT_JOINS(catalog, schema, theme)}${prog.joins}${focusJoin}
     WHERE h3.latitude  BETWEEN ${args.south} AND ${args.north}
       AND h3.longitude BETWEEN ${args.west} AND ${args.east}${buildFilterSql(args)}${themeClause}
   ),
@@ -708,6 +816,7 @@ interface GroupSampleRow {
   churn_risk_band: string;
   critical_care_flag: boolean;
   recent_complaint_count_90d: number;
+  premise_complaint_count_90d: number;
   recent_outage_minutes_90d: number;
   // The owning party of this row's premise, if any (bridge_premise_owner)
   // — the drill target when the rail's unit toggle is set to "owner".
@@ -727,7 +836,13 @@ interface GroupAnalytics {
   issues: {
     payment_stressed: number; churn_high: number; critical_care: number;
     liheap: number; complaints_2plus: number; heavy_outages: number;
-    total_complaints_90d: number; avg_digital_adoption: number; avg_outage_min: number;
+    // Complaints in the 90-day window. Customer grain: every complaint filed by
+    // a cohort customer (each customer once, however many cohort premises they
+    // hold). Premise grain: complaints pinned to a cohort premise; `unmapped` =
+    // cohort customers' complaints with no resolved premise (legend footnote).
+    total_complaints_90d: number; total_complaints_90d_premise: number;
+    complaints_90d_unmapped: number;
+    avg_digital_adoption: number; avg_outage_min: number;
   };
   load: { groupKwh: number | null; territoryKwh: number | null; groupPeerP75: number | null };
   distributions: Record<string, GroupDistBucket[]>;
@@ -750,8 +865,10 @@ async function fetchGroupAnalytics(args: {
   accountNumbers?: string[];
   bounds?: { south: number; north: number; west: number; east: number };
   customerClasses?: string; usageBands?: string; engagementTiers?: string; issueFlags?: string;
+  complaintTheme?: string;
 }): Promise<GroupAnalytics> {
   const { host, token, warehouseId, catalog } = args;
+  const theme = args.complaintTheme && /^[A-Za-z0-9_]+$/.test(args.complaintTheme) ? args.complaintTheme : undefined;
   if (!warehouseId) throw new Error("DATABRICKS_WAREHOUSE_ID not set.");
   const cc = `${catalog}.${schema}`;
 
@@ -869,7 +986,6 @@ async function fetchGroupAnalytics(args: {
              SUM(CASE WHEN liheap_eligible THEN 1 ELSE 0 END) AS liheap,
              SUM(CASE WHEN recent_complaint_count_90d >= 2 THEN 1 ELSE 0 END) AS complaints_2plus,
              SUM(CASE WHEN recent_outage_minutes_90d >= 180 THEN 1 ELSE 0 END) AS heavy_outages,
-             SUM(recent_complaint_count_90d)            AS total_complaints_90d,
              ROUND(AVG(digital_adoption_score))         AS avg_digital_adoption,
              ROUND(AVG(recent_outage_minutes_90d))      AS avg_outage_min,
              ROUND(AVG(avg_monthly_kwh_12mo))           AS group_kwh,
@@ -895,15 +1011,16 @@ async function fetchGroupAnalytics(args: {
              ( ${ATTENTION_SCORE} ) AS attention_score
         ${source}
     )
-    SELECT base.*, oc.customer_number AS owner_number, bpo.display_name AS owner_display_name
+    SELECT base.*, COALESCE(pcc.n_complaints, 0) AS premise_complaint_count_90d,
+           oc.customer_number AS owner_number, bpo.display_name AS owner_display_name
     FROM base
+    LEFT JOIN (${PREMISE_COMPLAINTS_90D(cc, theme)}) pcc ON pcc.premise_id = base.premise_id
     LEFT JOIN ${cc}.bridge_premise_owner bpo ON bpo.premise_id = base.premise_id AND bpo.is_current
     LEFT JOIN ${cc}.dim_customer oc ON oc.customer_id = bpo.party_id
     ORDER BY attention_score DESC, account_number
     LIMIT 200`;
 
-  // Top complaint themes for the cohort over the 90-day window (matches
-  // exec_map_cell_themes, generalized from one cell to the whole focus group).
+  // Top complaint themes for the cohort over the 90-day window.
   const themesSql = `
     SELECT fcc.sub_category AS sub_category, COUNT(*) AS n
     FROM ${cc}.fact_customer_complaints fcc
@@ -914,12 +1031,32 @@ async function fetchGroupAnalytics(args: {
     ORDER BY n DESC
     LIMIT 5`;
 
-  const [distRows, aggRows, sampleRows, themeRows] = await Promise.all([
+  // Complaint totals at both grains, counted from the fact (the same rows the
+  // drill-in lists show) and narrowed by the layer's theme, so the rail matches
+  // the complaint layer at either grain. The client picks the one for its grain.
+  // cust/prem are DISTINCT, so the LEFT JOINs can't fan a complaint out.
+  const complaintSql = `
+    WITH cust AS ( SELECT DISTINCT c.customer_id ${source} ),
+    prem AS ( SELECT DISTINCT p.premise_id ${source} )
+    SELECT
+      COUNT_IF(cust.customer_id IS NOT NULL)                          AS by_customer,
+      COUNT_IF(prem.premise_id IS NOT NULL)                           AS by_premise,
+      COUNT_IF(cust.customer_id IS NOT NULL AND fcc.premise_id IS NULL) AS unmapped
+    FROM ${cc}.fact_customer_complaints fcc
+    CROSS JOIN ${cc}.curated_demo_config cfg
+    LEFT JOIN cust ON cust.customer_id = fcc.customer_id
+    LEFT JOIN prem ON prem.premise_id = fcc.premise_id
+    WHERE fcc.complaint_date BETWEEN DATE_SUB(cfg.as_of_date, cfg.complaint_window_days) AND cfg.as_of_date${theme ? `
+      AND fcc.sub_category = '${theme}'` : ""}`;
+
+  const [distRows, aggRows, sampleRows, themeRows, complaintRows] = await Promise.all([
     runStatement(host, token, warehouseId, distSql),
     runStatement(host, token, warehouseId, aggSql),
     runStatement(host, token, warehouseId, sampleSql),
     runStatement(host, token, warehouseId, themesSql),
+    runStatement(host, token, warehouseId, complaintSql),
   ]);
+  const cr = complaintRows[0] ?? {};
 
   const distributions: Record<string, GroupDistBucket[]> = {};
   for (const r of distRows) {
@@ -941,6 +1078,7 @@ async function fetchGroupAnalytics(args: {
     churn_risk_band: String(r.churn_risk_band ?? ""),
     critical_care_flag: boolOf(r.critical_care_flag),
     recent_complaint_count_90d: Number(r.recent_complaint_count_90d) || 0,
+    premise_complaint_count_90d: Number(r.premise_complaint_count_90d) || 0,
     recent_outage_minutes_90d: Number(r.recent_outage_minutes_90d) || 0,
     owner_number: r.owner_number != null ? String(r.owner_number) : null,
     owner_display_name: r.owner_display_name != null ? String(r.owner_display_name) : null,
@@ -961,7 +1099,9 @@ async function fetchGroupAnalytics(args: {
       liheap: Number(ar.liheap) || 0,
       complaints_2plus: Number(ar.complaints_2plus) || 0,
       heavy_outages: Number(ar.heavy_outages) || 0,
-      total_complaints_90d: Number(ar.total_complaints_90d) || 0,
+      total_complaints_90d: Number(cr.by_customer) || 0,
+      total_complaints_90d_premise: Number(cr.by_premise) || 0,
+      complaints_90d_unmapped: Number(cr.unmapped) || 0,
       avg_digital_adoption: Number(ar.avg_digital_adoption) || 0,
       avg_outage_min: Number(ar.avg_outage_min) || 0,
     },
@@ -995,16 +1135,26 @@ async function enrichCustomers(args: {
     FROM ${catalog}.${schema}.dim_customer c
     JOIN ${catalog}.${schema}.bridge_account_premise b ON b.customer_id = c.customer_id AND b.is_current
     JOIN ${catalog}.${schema}.dim_account a ON a.account_id = b.account_id
-    JOIN ${catalog}.${schema}.dim_premise_h3 h3 ON h3.premise_id = b.premise_id${POINT_RISK_JOIN(catalog, schema)}
+    JOIN ${catalog}.${schema}.dim_premise_h3 h3 ON h3.premise_id = b.premise_id${POINT_JOINS(catalog, schema)}
     WHERE c.customer_id IN (${inList})`;
   return runStatement(host, token, warehouseId, statement);
 }
 
-async function askGenie(args: {
+// A Genie query's signature, so /api/focus/set will run it (cohortSig.ts).
+// Not past FOCUS_SQL_MAX: focus/set would refuse it anyway.
+function signed(sql: unknown): { sqlSig?: string } {
+  return typeof sql === "string" && sql.trim() && sql.trim().length <= FOCUS_SQL_MAX
+    ? { sqlSig: signCohortSql(sql, resolveCatalog(), resolveSchema()) }
+    : {};
+}
+
+export async function askGenie(args: {
   host: string;
   token: string;
   spaceId: string;
   question: string;
+  // The question for a new conversation (it has no earlier context).
+  questionIfNew?: string;
   conversationId?: string;
 }): Promise<AskResult> {
   const { host, token, spaceId, question, conversationId } = args;
@@ -1012,18 +1162,30 @@ async function askGenie(args: {
   const base = `${host}/api/2.0/genie/spaces/${spaceId}`;
 
   // 1) Start or continue the conversation.
-  let cid = conversationId;
+  // enable_visualization: Genie also makes a chart when one fits.
+  const msgBody = (content: string) => JSON.stringify({ content, enable_visualization: true });
+  let cid = conversationId && GENIE_ID_RE.test(conversationId) ? conversationId : undefined;
   let mid: string | undefined;
+  let restarted = false;
   if (cid) {
-    const r = await fetch(`${base}/conversations/${cid}/messages`, {
-      method: "POST", headers, body: JSON.stringify({ content: question }),
-    });
-    if (!r.ok) throw new Error(`create-message ${r.status}: ${await r.text()}`);
-    const j: any = await r.json();
-    mid = j.message_id ?? j.id ?? j.message?.id;
-  } else {
+    const r = await fetch(`${base}/conversations/${cid}/messages`, { method: "POST", headers, body: msgBody(question) });
+    if (r.ok) {
+      const j: any = await r.json();
+      mid = j.message_id ?? j.id ?? j.message?.id;
+    } else if (r.status === 404) {
+      // The conversation is gone (deleted, expired): start a new one rather
+      // than fail every follow-up. Other errors (a message still running, a
+      // bad request) are reported, keeping the conversation.
+      console.warn(`[genie/ask] create-message ${r.status}; starting a new conversation: ${(await r.text()).slice(0, 200)}`);
+      cid = undefined;
+      restarted = true;
+    } else {
+      throw new Error(`create-message ${r.status}: ${await r.text()}`);
+    }
+  }
+  if (!cid) {
     const r = await fetch(`${base}/start-conversation`, {
-      method: "POST", headers, body: JSON.stringify({ content: question }),
+      method: "POST", headers, body: msgBody(conversationId ? (args.questionIfNew ?? question) : question),
     });
     if (!r.ok) throw new Error(`start-conversation ${r.status}: ${await r.text()}`);
     const j: any = await r.json();
@@ -1034,34 +1196,43 @@ async function askGenie(args: {
   // 2) Poll the message until it finishes.
   const deadline = Date.now() + POLL_TIMEOUT_MS;
   let msg: any;
-  while (Date.now() < deadline) {
+  let wait = POLL_INTERVAL_MS;
+  for (;;) {
     const r = await fetch(`${base}/conversations/${cid}/messages/${mid}`, { headers });
     if (!r.ok) throw new Error(`poll ${r.status}: ${await r.text()}`);
     msg = await r.json();
-    if (["COMPLETED", "FAILED", "CANCELLED"].includes(msg.status)) break;
-    await sleep(POLL_INTERVAL_MS);
+    if (["COMPLETED", "FAILED", "CANCELLED", "QUERY_RESULT_EXPIRED"].includes(msg.status)) break;
+    if (Date.now() + wait > deadline) throw new GenieTimeout(cid);
+    await sleep(wait);
+    wait = Math.min(POLL_INTERVAL_MAX_MS, Math.round(wait * 1.5));
   }
 
   const attachments: any[] = msg?.attachments ?? [];
   const text: string | undefined = attachments.find((a) => a.text)?.text?.content;
 
   if (!msg || msg.status !== "COMPLETED") {
+    // FAILED / CANCELLED / QUERY_RESULT_EXPIRED: no rows, but whatever query
+    // Genie wrote is still shown under "How Genie got this".
+    const q = attachments.find((a) => a.query)?.query;
     return {
       conversationId: cid, messageId: mid, status: msg?.status ?? "TIMEOUT",
       label: text ?? question, customerIds: [], count: 0, totalRowCount: 0,
-      truncated: false, hasCustomerId: false, text,
+      truncated: false, hasCustomerId: false, text, restarted,
+      ...(q ? { logic: genieLogic(q), sql: q.query, ...signed(q.query) } : {}),
     };
   }
 
   // 3) Pull the query attachment's result and extract customer_id.
   const qAtt = attachments.find((a) => a.query);
+  const suggestedQuestions: string[] | undefined = attachments.find((a) => a.suggested_questions)?.suggested_questions?.questions;
   if (!qAtt) {
     return {
       conversationId: cid, messageId: mid, status: "NO_QUERY",
       label: text ?? question, customerIds: [], count: 0, totalRowCount: 0,
-      truncated: false, hasCustomerId: false, text,
+      truncated: false, hasCustomerId: false, text, suggestedQuestions, restarted,
     };
   }
+  const vizAttachmentId: string | undefined = attachments.find((a) => a.viz?.query_attachment_id === qAtt.attachment_id)?.attachment_id;
   const aid = qAtt.attachment_id;
   const rr = await fetch(`${base}/conversations/${cid}/messages/${mid}/attachments/${aid}/query-result`, { headers });
   if (!rr.ok) throw new Error(`query-result ${rr.status}: ${await rr.text()}`);
@@ -1087,9 +1258,10 @@ async function askGenie(args: {
     customerIds, count: customerIds.length, totalRowCount,
     truncated: totalRowCount >= GENIE_ROW_CAP,
     hasCustomerId: idIdx >= 0,
-    text, sql: qAtt.query?.query,
+    text, sql: qAtt.query?.query, ...signed(qAtt.query?.query),
     columns, rows: sampleRows,
+    logic: genieLogic(qAtt.query), vizAttachmentId, suggestedQuestions, restarted,
   };
 }
 
-export const geniePlugin = toPlugin(GeniePlugin, "genie");
+export const geniePlugin = toPlugin(GeniePlugin);

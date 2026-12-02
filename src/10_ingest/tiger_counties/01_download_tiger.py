@@ -60,7 +60,7 @@ print(f"State FIPS: {state_fips}")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 0: Skip-if-exists scope check
+# MAGIC ## Step 0: Skip-if-exists scope check
 
 # COMMAND ----------
 
@@ -134,7 +134,7 @@ parquet_path = os.path.join(work_dir, f"counties_state{state_fips}.parquet")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 1: Download the all-US county shapefile
+# MAGIC ## Step 1: Download the all-US county shapefile
 
 # COMMAND ----------
 
@@ -161,7 +161,7 @@ print(f"Downloaded {zip_mb:.1f} MB in {time.time() - t0:.0f}s")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 2: Extract shapefile
+# MAGIC ## Step 2: Extract shapefile
 
 # COMMAND ----------
 
@@ -184,7 +184,7 @@ print(f"Shapefile: {shp_path}")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 3: Read → filter by state FIPS → write parquet
+# MAGIC ## Step 3: Read → filter by state FIPS → write parquet
 # MAGIC
 # MAGIC pyogrio.read_arrow returns an Arrow table with geometry as a WKB
 # MAGIC binary column. We filter rows server-side via pyarrow.compute
@@ -244,7 +244,7 @@ shutil.rmtree(extract_dir, ignore_errors=True)
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 4: Copy parquet to UC volume
+# MAGIC ## Step 4: Copy parquet to UC volume
 # MAGIC
 # MAGIC Clear any prior file for the same state so re-runs don't accumulate.
 

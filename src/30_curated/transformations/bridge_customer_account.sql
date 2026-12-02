@@ -28,7 +28,7 @@ CREATE OR REFRESH MATERIALIZED VIEW bridge_customer_account (
   CONSTRAINT fk_bca_customer FOREIGN KEY (customer_id) REFERENCES dim_customer (customer_id) NOT ENFORCED RELY,
   CONSTRAINT fk_bca_account  FOREIGN KEY (account_id)  REFERENCES dim_account  (account_id)  NOT ENFORCED RELY
 )
-COMMENT 'Effective-dated customer ownership of an account. One row per validity window per account. valid_from/valid_to form a half-open interval [valid_from, valid_to); valid_to NULL = currently active. is_current=true where valid_to IS NULL. PK: customer_account_link_id. FK: customer_id -> dim_customer.customer_id, account_id -> dim_account.account_id.'
+COMMENT 'One row per account per period of customer ownership. valid_to is NULL while the ownership is current.'
 AS
 
 WITH

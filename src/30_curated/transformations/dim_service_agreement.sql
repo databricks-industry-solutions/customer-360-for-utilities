@@ -35,7 +35,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_service_agreement (
   CONSTRAINT fk_dsa_premise FOREIGN KEY (premise_id) REFERENCES dim_premise (premise_id) NOT ENFORCED RELY,
   CONSTRAINT fk_dsa_service_point FOREIGN KEY (service_point_id) REFERENCES dim_service_point (service_point_id) NOT ENFORCED RELY
 )
-COMMENT 'Service Agreement dimension — the effective-dated contract binding an account to a service point under a rate schedule (CIM ServiceAgreement). One row per validity window; rate switchers carry a terminated res_d1 agreement (seq 1) plus the current new-rate agreement (seq 2). is_current marks the live agreement. This is the as-of source that resolves a usage-point-keyed fact to its account/customer/rate via the [effective_date, termination_date) window. service_agreement_id is the durable BIGINT key.'
+COMMENT 'One row per service agreement period: the contract putting an account on a service point under a rate. A rate switch ends one agreement and starts the next.'
 AS
 SELECT
   abs(xxhash64(sa.service_agreement_id))  AS service_agreement_id,

@@ -35,7 +35,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_account_premise_link (
   CONSTRAINT valid_link_status   EXPECT (link_status IN ('active','ended')),
   CONSTRAINT link_end_after_start EXPECT (link_end_date IS NULL OR link_end_date > link_start_date)
 )
-COMMENT 'Account ↔ Premise effective-dated bridge — which account was billing-responsible for a premise during which date range. One open link per premise for the current customer; ~15% of premises also have a closed prior-customer link that ended on the current move-in date (in-window for ~40% of that turnover population, pre-window for the rest). billing_responsibility_flag marks the responsible party; tenancy_type is owner_occupied | tenant | commercial. PK: account_premise_link_id. FK: account_id -> customer_account.account_id, premise_id -> premises.premise_id.'
+COMMENT 'One row per account''s period at a premise: which account was billing-responsible there, from when to when. Premises with turnover also carry the previous occupant''s ended period.'
 AS
 
 WITH cur AS (
@@ -147,10 +147,9 @@ prior_links AS (
   WHERE has_prior_customer
 ),
 
--- Landlord-vacancy link — closed, ending exactly
--- when the current tenant's own link starts, so the timeline reads "landlord
--- billed directly until this tenant moved in." tenancy_type='vacant' is a
--- new value (no CHECK constraint enforces the enum here, so this is additive).
+-- Landlord-vacancy link: closed, ending exactly when the current tenant's own
+-- link starts, so the timeline reads "landlord billed directly until this
+-- tenant moved in." tenancy_type='vacant' has no CHECK constraint enforcing it.
 -- Matches landlord_vacancy_accounts in raw_customer_account.sql by account_id
 -- so raw_service_agreement's existing (unmodified) join picks it up for free.
 landlord_vacancy_links AS (

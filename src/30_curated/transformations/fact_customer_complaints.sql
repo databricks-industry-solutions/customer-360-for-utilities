@@ -2,7 +2,7 @@
 -- LLM-generated verbatim text (1:1) so demo views can read both in
 -- one query.
 --
--- One row per complaint. ~32K rows.
+-- One row per complaint.
 --
 -- PREMISE ATTRIBUTION: premise_id is resolved via an ordered evidence chain
 -- and is nullable (NULL when no evidence conclusively points to one premise).
@@ -59,7 +59,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_customer_complaints (
   CONSTRAINT fk_fcc_agent    FOREIGN KEY (assigned_agent_id) REFERENCES dim_agent (agent_id)  NOT ENFORCED RELY,
   CONSTRAINT fk_fcc_premise  FOREIGN KEY (premise_id)   REFERENCES dim_premise  (premise_id)  NOT ENFORCED RELY
 )
-COMMENT 'Customer complaints fact. Complaint event joined with LLM verbatim text. premise_id is nullable: resolved via ordered evidence chain (driver_outage > driver_bill > unique_account_link; else unresolved). premise_attribution_method records the step used. premise views show attributable complaints only; customer views show all. Drives the CSR view sentiment timeline and the CCO complaint-rate KPI. Key columns (customer_id, account_id) are durable BIGINT keys.'
+COMMENT 'One row per complaint, with its text, sentiment and resolution. premise_id is NULL when the complaint can''t be tied to one premise; premise_attribution_method says how it was.'
 AS
 
 WITH

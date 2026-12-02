@@ -65,19 +65,20 @@ model_uri = f"models:/{model_name}@champion"
 model = mlflow.pyfunc.load_model(model_uri)
 print(f"Loaded {model_uri}")
 
-# Latest bill_period_end per customer — one score row per customer.
-features_df = (
-    spark.sql(
-        f"""
-        SELECT * FROM {catalog}.{schema}.ml_complaint_risk_features
-        QUALIFY ROW_NUMBER() OVER (
-          PARTITION BY customer_id ORDER BY bill_period_end DESC
-        ) = 1
-        """
-    )
-    .drop(*LABEL_COLUMNS)  # scoring never reads the labels
-    .toPandas()
-)
+# Latest bill_period_end per customer — one score row per customer. Spark
+# keeps this view; only the model's inputs go to pandas.
+spark.sql(
+    f"""
+    SELECT * FROM {catalog}.{schema}.ml_complaint_risk_features
+    QUALIFY ROW_NUMBER() OVER (
+      PARTITION BY customer_id ORDER BY bill_period_end DESC
+    ) = 1
+    """
+).drop(*LABEL_COLUMNS).createOrReplaceTempView("latest_cycle")  # scoring never reads the labels
+
+features_df = spark.table("latest_cycle").select(
+    "customer_id", *NUMERIC_FEATURES, *CATEGORICAL_FEATURES
+).toPandas()
 print(f"Scoring {len(features_df)} customers (latest cycle each)")
 
 encoded = pd.get_dummies(
@@ -98,6 +99,10 @@ encoded = encoded.reindex(columns=expected, fill_value=0.0).astype("float64")
 proba = model.predict(encoded)
 print(f"Predicted mean p_any: {proba['p_any'].mean():.2%}")
 
+# Back to Spark as plain numbers (an all-numeric frame takes the Arrow path).
+proba.insert(0, "customer_id", features_df["customer_id"].astype("int64").values)
+spark.createDataFrame(proba).createOrReplaceTempView("proba")
+
 # COMMAND ----------
 
 # MAGIC %md
@@ -105,109 +110,78 @@ print(f"Predicted mean p_any: {proba['p_any'].mean():.2%}")
 
 # COMMAND ----------
 
-import numpy as np
-
-CATEGORY_HEADS = [h for h in HEADS if h != "any"]
-
-# argmax of the four category heads
-cat_probs = proba[[f"p_{h}" for h in CATEGORY_HEADS]].values
-top_category = pd.Series(
-    [CATEGORY_HEADS[i] for i in np.argmax(cat_probs, axis=1)],
-    index=proba.index,
+# Computed in Spark over every customer at once (a per-row pandas loop was
+# most of this task's run time at full scale).
+#   - top_category: the highest of the four category heads (first on a tie,
+#     in HEADS order).
+#   - risk_tier: percentile of p_any — the top 5% "high" (matches the
+#     capture@5% lift metric the CSAT view leads with), the next 15%
+#     "elevated", the rest baseline.
+#   - top_drivers: up to three reason codes, those matching top_category
+#     first. The thresholds are the generator's own recipe (bill_shock > 30%,
+#     240 outage minutes / 3 outages per 30d, $300 arrears), which are also the
+#     thresholds a real CX team would pick.
+#   - recommended_action: the playbook for top_category.
+scores = spark.sql("""
+WITH p AS (
+  SELECT f.customer_id, f.bill_period_end, f.preferred_channel,
+    f.bill_shock_pct, f.max_outage_minutes_30d, f.outages_count_30d, f.previous_balance,
+    f.late_payments_90d, f.prior_complaints_365d, f.latest_nps_365d, f.csr_contacts_90d,
+    p.p_any, p.p_billing, p.p_outage, p.p_payment, p.p_service,
+    CASE GREATEST(p.p_billing, p.p_outage, p.p_payment, p.p_service)
+      WHEN p.p_billing THEN 'billing' WHEN p.p_outage THEN 'outage'
+      WHEN p.p_payment THEN 'payment' ELSE 'service' END AS top_category,
+    -- k/n by position (ties broken by customer_id), so the high tier is
+    -- exactly the top 5% even where scores tie.
+    ROW_NUMBER() OVER (ORDER BY p.p_any DESC, f.customer_id) / COUNT(*) OVER () AS rank_pct
+  FROM latest_cycle f JOIN proba p USING (customer_id)
+),
+r AS (
+  SELECT *, FILTER(ARRAY(
+      IF(bill_shock_pct >= 0.15, NAMED_STRUCT('cat', 'billing', 'txt',
+         CONCAT('Bill +', CAST(ROUND(bill_shock_pct * 100) AS BIGINT), '% vs trailing 12-mo avg')), NULL),
+      IF(max_outage_minutes_30d > 240, NAMED_STRUCT('cat', 'outage', 'txt',
+         CONCAT(CAST(ROUND(max_outage_minutes_30d) AS BIGINT), '-min outage in last 30d')), NULL),
+      IF(outages_count_30d >= 3, NAMED_STRUCT('cat', 'outage', 'txt',
+         CONCAT(CAST(ROUND(outages_count_30d) AS BIGINT), ' outages in last 30d')), NULL),
+      IF(previous_balance > 300, NAMED_STRUCT('cat', 'payment', 'txt',
+         CONCAT('$', CAST(ROUND(previous_balance) AS BIGINT), ' balance carried forward')), NULL),
+      IF(late_payments_90d >= 2, NAMED_STRUCT('cat', 'payment', 'txt',
+         CONCAT(CAST(ROUND(late_payments_90d) AS BIGINT), ' late payments in 90d')), NULL),
+      IF(prior_complaints_365d >= 2, NAMED_STRUCT('cat', 'service', 'txt',
+         CONCAT(CAST(ROUND(prior_complaints_365d) AS BIGINT), ' complaints in last 12 mo')), NULL),
+      IF(latest_nps_365d BETWEEN 0 AND 6, NAMED_STRUCT('cat', 'service', 'txt',
+         CONCAT('Recent NPS ', CAST(ROUND(latest_nps_365d) AS BIGINT), '/10')), NULL),
+      IF(csr_contacts_90d >= 3, NAMED_STRUCT('cat', 'service', 'txt',
+         CONCAT(CAST(ROUND(csr_contacts_90d) AS BIGINT), ' CSR contacts in 90d')), NULL)
+    ), x -> x IS NOT NULL) AS reasons
+  FROM p
 )
-
-# Percentile tiers on the headline score: the top 5% are the "high" cohort
-# (matches the capture@5% lift metric the CSAT view leads with), the next
-# 15% "elevated", the rest baseline.
-rank_pct = proba["p_any"].rank(pct=True, ascending=False)
-risk_tier = pd.Series(
-    np.where(rank_pct <= 0.05, "high",
-             np.where(rank_pct <= 0.20, "elevated", "baseline")),
-    index=proba.index,
-)
-
-PLAYBOOKS = {
-    "billing": "Proactive high-bill alert; offer rate review / EE audit",
-    "outage":  "Restoration follow-up; reliability credit; critical-care check",
-    "payment": "Offer payment plan; screen for LIHEAP / assistance enrollment",
-    "service": "Priority CSR callback; confirm channel preference",
-}
-
-
-def _reason_codes(row: pd.Series, top_cat: str) -> list[str]:
-    # (category tag, reason) — thresholds are the generator's own recipe
-    # (bill_shock > 30%, 240 outage minutes / 3 outages per 30d, $300
-    # arrears), which are also the thresholds a real CX team would pick.
-    candidates: list[tuple[str, str]] = []
-    if row["bill_shock_pct"] is not None and row["bill_shock_pct"] >= 0.30:
-        candidates.append(
-            ("billing", f"Bill +{row['bill_shock_pct'] * 100:.0f}% vs trailing 12-mo avg")
-        )
-    elif row["bill_shock_pct"] is not None and row["bill_shock_pct"] >= 0.15:
-        candidates.append(
-            ("billing", f"Bill +{row['bill_shock_pct'] * 100:.0f}% vs trailing 12-mo avg")
-        )
-    if row["max_outage_minutes_30d"] > 240:
-        candidates.append(
-            ("outage", f"{row['max_outage_minutes_30d']:.0f}-min outage in last 30d")
-        )
-    if row["outages_count_30d"] >= 3:
-        candidates.append(
-            ("outage", f"{row['outages_count_30d']:.0f} outages in last 30d")
-        )
-    if row["previous_balance"] > 300:
-        candidates.append(
-            ("payment", f"${row['previous_balance']:.0f} balance carried forward")
-        )
-    if row["late_payments_90d"] >= 2:
-        candidates.append(
-            ("payment", f"{row['late_payments_90d']:.0f} late payments in 90d")
-        )
-    if row["prior_complaints_365d"] >= 2:
-        candidates.append(
-            ("service", f"{row['prior_complaints_365d']:.0f} complaints in last 12 mo")
-        )
-    if 0 <= row["latest_nps_365d"] <= 6:
-        candidates.append(
-            ("service", f"Recent NPS {row['latest_nps_365d']:.0f}/10")
-        )
-    if row["csr_contacts_90d"] >= 3:
-        candidates.append(
-            ("service", f"{row['csr_contacts_90d']:.0f} CSR contacts in 90d")
-        )
-    # Drivers matching the top category lead; stable order otherwise.
-    candidates.sort(key=lambda cr: cr[0] != top_cat)
-    return [reason for _, reason in candidates[:3]]
-
-
-scores = pd.DataFrame(
-    {
-        "customer_id": features_df["customer_id"].values,
-        "as_of_date": features_df["bill_period_end"].values,
-        "p_complaint_30d": proba["p_any"].values,
-        "p_billing": proba["p_billing"].values,
-        "p_outage": proba["p_outage"].values,
-        "p_payment": proba["p_payment"].values,
-        "p_service": proba["p_service"].values,
-        "top_category": top_category.values,
-        "risk_tier": risk_tier.values,
-        "top_drivers": [
-            _reason_codes(features_df.iloc[i], top_category.iloc[i])
-            for i in range(len(features_df))
-        ],
-        "recommended_action": top_category.map(PLAYBOOKS).values,
-        "outreach_channel": features_df["preferred_channel"].fillna("phone").values,
-    }
-)
-scores["scored_at"] = pd.Timestamp.utcnow()
+SELECT
+  customer_id,
+  bill_period_end AS as_of_date,
+  p_any AS p_complaint_30d, p_billing, p_outage, p_payment, p_service,
+  top_category,
+  CASE WHEN rank_pct <= 0.05 THEN 'high' WHEN rank_pct <= 0.20 THEN 'elevated' ELSE 'baseline' END AS risk_tier,
+  SLICE(TRANSFORM(CONCAT(FILTER(reasons, x -> x.cat = top_category),
+                         FILTER(reasons, x -> x.cat != top_category)), x -> x.txt), 1, 3) AS top_drivers,
+  CASE top_category
+    WHEN 'billing' THEN 'Proactive high-bill alert; offer rate review / EE audit'
+    WHEN 'outage'  THEN 'Restoration follow-up; reliability credit; critical-care check'
+    WHEN 'payment' THEN 'Offer payment plan; screen for LIHEAP / assistance enrollment'
+    ELSE                'Priority CSR callback; confirm channel preference' END AS recommended_action,
+  COALESCE(preferred_channel, 'phone') AS outreach_channel,
+  current_timestamp() AS scored_at
+FROM r
+""")
 
 (
-    spark.createDataFrame(scores)
-    .write.mode("overwrite")
+    scores.write.mode("overwrite")
     .option("overwriteSchema", "true")
     .saveAsTable(f"{catalog}.{schema}.ml_complaint_risk_scores")
 )
-print(f"Wrote {len(scores)} rows to ml_complaint_risk_scores")
-print(scores["risk_tier"].value_counts().to_string())
+written = spark.table(f"{catalog}.{schema}.ml_complaint_risk_scores")
+print(f"Wrote {written.count()} rows to ml_complaint_risk_scores")
+written.groupBy("risk_tier").count().show()
 print("Top-category mix in the high tier:")
-print(scores.loc[scores["risk_tier"] == "high", "top_category"].value_counts().to_string())
+written.where("risk_tier = 'high'").groupBy("top_category").count().show()

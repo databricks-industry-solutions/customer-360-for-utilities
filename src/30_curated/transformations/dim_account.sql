@@ -1,6 +1,6 @@
 -- Account dimension — the billing account, a first-class entity separate
--- from the customer. ~58K rows (one per premise account + corporate
--- parents + prior-customer closed accounts). customer -> account is 1:many
+-- from the customer. One row per premise account, plus corporate parents
+-- and prior-customer closed accounts. customer -> account is 1:many
 -- (commercial chains hold many accounts under a corporate_parent).
 --
 -- KEYS: account_id is the durable BIGINT key (xxhash64 of the raw account
@@ -40,7 +40,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_account (
   _ingested_at         TIMESTAMP,
   CONSTRAINT fk_da_customer FOREIGN KEY (customer_id) REFERENCES dim_customer (customer_id) NOT ENFORCED RELY
 )
-COMMENT 'Account dimension. One row per billing account. account_id is the durable BIGINT key; account_number is the natural key the app searches and deep-links by. customer_id joins dim_customer; parent_account_id is the consolidated-billing parent. account_group: standard | consolidated_billing (a chain site account) | corporate_parent (the chain consolidated bill, no premise assignment). Premise placement is dated and lives in bridge_account_premise; account_current_premise provides the current assignment. current_status is the present status; status-transition history lives in dim_account_history (SCD Type 2).'
+COMMENT 'One row per billing account, with its current status. Status changes over time are in dim_account_history; premise placement over time is in bridge_account_premise.'
 AS
 SELECT
   abs(xxhash64(a.account_id))                                              AS account_id,

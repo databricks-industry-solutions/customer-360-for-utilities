@@ -1,4 +1,4 @@
--- Agent dimension. ~200 rows. Unifies CSR agents from Genesys
+-- Agent dimension. Unifies CSR agents from Genesys
 -- (interaction.agent_id) with Emplify engagement (agent + team).
 -- Aggregates engagement to the latest quarter for current state.
 
@@ -12,7 +12,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_agent (
   latest_recognition          INT,
   _ingested_at                TIMESTAMP
 )
-COMMENT 'Agent dimension — CSR agents (matches raw_interaction.agent_id and raw_emplify_agent_engagement.agent_id). Latest quarter Emplify engagement scores attached. agent_id is the natural key.'
+COMMENT 'One row per customer service agent, with their latest quarterly engagement scores.'
 AS
 
 WITH latest_emplify AS (

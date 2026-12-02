@@ -42,10 +42,22 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_premise_history (
   _ingested_at        TIMESTAMP,
   CONSTRAINT fk_dph_premise FOREIGN KEY (premise_id) REFERENCES dim_premise (premise_id) NOT ENFORCED RELY
 )
-COMMENT 'Premise attribute history — selective SCD Type 2. One row per (premise_id, valid_from). Tracks service status, service class, and building classification changes only; geometry and enrichment attributes are NOT versioned. Use for point-in-time premise attribute lookup; does NOT join into hierarchy_version. PK: premise_history_id. FK: premise_id -> dim_premise.premise_id.'
+COMMENT 'One row per premise per attribute version: service status, service class and building classification, with the dates each version was in effect.'
 AS
 
 WITH
+
+-- The display window (from ${as_of_date} / ${history_months}, never
+-- hardcoded): its first day and its length in days. Each fixture's change
+-- date is the first of the month a fixed fraction of the way through it.
+display_window AS (
+  SELECT
+    DATE_ADD(ADD_MONTHS(DATE'${as_of_date}', -CAST('${history_months}' AS INT)), 1) AS window_start,
+    DATEDIFF(
+      DATE'${as_of_date}',
+      DATE_ADD(ADD_MONTHS(DATE'${as_of_date}', -CAST('${history_months}' AS INT)), 1)
+    )                                                                      AS window_days
+),
 
 -- ── Fixture: service_status change ───────────────────────────────────────────
 --
@@ -54,70 +66,25 @@ WITH
 -- (1) original active from 1900 to inactivation_date
 -- (2) inactive from inactivation_date to reactivation_date
 -- (3) current active from reactivation_date
---
--- Dates derived from ${as_of_date} / ${history_months} — never hardcoded.
 
 status_showcase_premise AS (
   SELECT
-    abs(xxhash64(premise_id))                                              AS premise_id,
-    -- Inactivation date: first third of the display window, on day 1 of a month.
-    TRUNC(
-      DATE_ADD(
-        DATE_ADD(ADD_MONTHS(DATE'${as_of_date}', -CAST('${history_months}' AS INT)), 1),
-        CAST(
-          DATEDIFF(
-            DATE'${as_of_date}',
-            DATE_ADD(ADD_MONTHS(DATE'${as_of_date}', -CAST('${history_months}' AS INT)), 1)
-          ) / 5 AS INT)
-      ),
-      'MM'
-    )                                                                      AS inactivation_date,
-    -- Reactivation date: second third of the display window.
-    TRUNC(
-      DATE_ADD(
-        DATE_ADD(ADD_MONTHS(DATE'${as_of_date}', -CAST('${history_months}' AS INT)), 1),
-        CAST(
-          DATEDIFF(
-            DATE'${as_of_date}',
-            DATE_ADD(ADD_MONTHS(DATE'${as_of_date}', -CAST('${history_months}' AS INT)), 1)
-          ) * 2 / 5 AS INT)
-      ),
-      'MM'
-    )                                                                      AS reactivation_date,
-    primary_occupancy,
-    building_subtype
+    b.premise_id,
+    TRUNC(DATE_ADD(w.window_start, CAST(w.window_days / 5 AS INT)), 'MM')     AS inactivation_date,
+    TRUNC(DATE_ADD(w.window_start, CAST(w.window_days * 2 / 5 AS INT)), 'MM') AS reactivation_date,
+    b.primary_occupancy,
+    b.building_subtype
   FROM (
     SELECT
-      p.premise_id,
-      p.primary_occupancy,
-      CASE
-        WHEN p.occupancy_class = 'Residential' THEN
-          CASE
-            WHEN UPPER(p.primary_occupancy) LIKE '%MANUFACTURED%'
-              OR UPPER(p.primary_occupancy) LIKE '%MOBILE%'              THEN 'Mobile Home'
-            WHEN UPPER(p.primary_occupancy) LIKE '%MULTI%'
-              OR UPPER(p.primary_occupancy) LIKE '%APARTMENT%'           THEN
-              CASE WHEN p.sqft < 5000 THEN 'Multi-Family with 2 - 4 Units'
-                                      ELSE 'Multi-Family with 5+ Units' END
-            WHEN UPPER(p.primary_occupancy) LIKE '%TOWN%'
-              OR UPPER(p.primary_occupancy) LIKE '%ROW%'
-              OR UPPER(p.primary_occupancy) LIKE '%ATTACHED%'            THEN 'Single-Family Attached'
-            ELSE                                                              'Single-Family Detached'
-          END
-        ELSE
-          CASE
-            WHEN p.sqft < 5000  THEN 'SmallOffice'
-            WHEN p.sqft < 25000 THEN 'MediumOffice'
-            ELSE                     'LargeOffice'
-          END
-      END                                                                 AS building_subtype,
+      *,
       ROW_NUMBER() OVER (
-        ORDER BY abs(xxhash64(CONCAT(CAST(premise_id AS STRING), 'status_history_pick')))
-      )                                                                   AS rn
-    FROM ${customer_master_schema}.raw_premises p
-    WHERE p.occupancy_class = 'Residential'
-  )
-  WHERE rn = 1
+        ORDER BY abs(xxhash64(CONCAT(premise_number, 'status_history_pick')))
+      )                                                                       AS rn
+    FROM dim_premise
+    WHERE occupancy_class = 'Residential'
+  ) b
+  CROSS JOIN display_window w
+  WHERE b.rn = 1
 ),
 
 status_rows AS (
@@ -167,28 +134,19 @@ status_rows AS (
 
 classification_showcase_premise AS (
   SELECT
-    abs(xxhash64(premise_id))                                              AS premise_id,
-    TRUNC(
-      DATE_ADD(
-        DATE_ADD(ADD_MONTHS(DATE'${as_of_date}', -CAST('${history_months}' AS INT)), 1),
-        CAST(
-          DATEDIFF(
-            DATE'${as_of_date}',
-            DATE_ADD(ADD_MONTHS(DATE'${as_of_date}', -CAST('${history_months}' AS INT)), 1)
-          ) * 3 / 5 AS INT)
-      ),
-      'MM'
-    )                                                                      AS conversion_date
+    b.premise_id,
+    TRUNC(DATE_ADD(w.window_start, CAST(w.window_days * 3 / 5 AS INT)), 'MM') AS conversion_date
   FROM (
     SELECT
-      p.premise_id,
+      premise_id,
       ROW_NUMBER() OVER (
-        ORDER BY abs(xxhash64(CONCAT(CAST(premise_id AS STRING), 'class_history_pick')))
+        ORDER BY abs(xxhash64(CONCAT(premise_number, 'class_history_pick')))
       )                                                                    AS rn
-    FROM ${customer_master_schema}.raw_premises p
-    WHERE p.occupancy_class = 'Residential'
-  )
-  WHERE rn = 2  -- different premise from status showcase
+    FROM dim_premise
+    WHERE occupancy_class = 'Residential'
+  ) b
+  CROSS JOIN display_window w
+  WHERE b.rn = 2  -- different premise from status showcase
 ),
 
 classification_rows AS (
@@ -230,7 +188,7 @@ fixture_premise_ids AS (
 
 default_rows AS (
   SELECT
-    dp.premise_id,
+    p.premise_id,
     DATE'1900-01-01'                                                       AS valid_from,
     CAST(NULL AS DATE)                                                     AS valid_to,
     true                                                                   AS is_current,
@@ -240,30 +198,9 @@ default_rows AS (
       ELSE 'Commercial'
     END                                                                    AS service_class,
     p.primary_occupancy,
-    CASE
-      WHEN p.occupancy_class = 'Residential' THEN
-        CASE
-          WHEN UPPER(p.primary_occupancy) LIKE '%MANUFACTURED%'
-            OR UPPER(p.primary_occupancy) LIKE '%MOBILE%'                 THEN 'Mobile Home'
-          WHEN UPPER(p.primary_occupancy) LIKE '%MULTI%'
-            OR UPPER(p.primary_occupancy) LIKE '%APARTMENT%'              THEN
-            CASE WHEN p.sqft < 5000 THEN 'Multi-Family with 2 - 4 Units'
-                                    ELSE 'Multi-Family with 5+ Units' END
-          WHEN UPPER(p.primary_occupancy) LIKE '%TOWN%'
-            OR UPPER(p.primary_occupancy) LIKE '%ROW%'
-            OR UPPER(p.primary_occupancy) LIKE '%ATTACHED%'               THEN 'Single-Family Attached'
-          ELSE                                                                  'Single-Family Detached'
-        END
-      ELSE
-        CASE
-          WHEN p.sqft < 5000  THEN 'SmallOffice'
-          WHEN p.sqft < 25000 THEN 'MediumOffice'
-          ELSE                     'LargeOffice'
-        END
-    END                                                                    AS building_subtype
-  FROM dim_premise dp
-  JOIN ${customer_master_schema}.raw_premises p ON p.premise_id = dp.premise_number
-  WHERE dp.premise_id NOT IN (SELECT premise_id FROM fixture_premise_ids)
+    p.building_subtype
+  FROM dim_premise p
+  WHERE p.premise_id NOT IN (SELECT premise_id FROM fixture_premise_ids)
 ),
 
 all_rows AS (

@@ -10,7 +10,7 @@
 //
 // Auth + SQL execution reuse the shared helpers in ./dbx, same as focus/genie.
 
-import { Plugin, toPlugin, type IAppRouter } from "@databricks/appkit";
+import { Plugin, toPlugin, type IAppRouter, type PluginManifest } from "@databricks/appkit";
 import type { Request, Response } from "express";
 import { resolveHost, resolveToken, runStatement, resolveCatalog, resolveSchema } from "./dbx";
 
@@ -70,6 +70,9 @@ interface ErdResponse {
 // assembled response in-process, bypassed by ?refresh=1.
 const cache = new Map<string, { expires: number; data: ErdResponse }>();
 
+export interface SchemaTable { name: string; type: string; comment: string | null }
+const tablesCache = new Map<string, { expires: number; data: SchemaTable[] }>();
+
 function tableKind(name: string): TableKind {
   if (/^dim_.+_history$/.test(name)) return "history";
   if (name.startsWith("dim_")) return "dim";
@@ -89,7 +92,13 @@ function tableFilterSql(layer: Layer, alias = ""): string {
 }
 
 class DataModelPlugin extends Plugin {
-  protected envVars: string[] = [];
+  static manifest = {
+    name: "data-model",
+    displayName: "Data model",
+    description: "Unity Catalog tables, columns and FK graph for the ERD view.",
+    resources: { required: [], optional: [] },
+  } satisfies PluginManifest<"data-model">;
+
   name = "data-model";
 
   injectRoutes(router: IAppRouter): void {
@@ -131,10 +140,55 @@ class DataModelPlugin extends Plugin {
         res.status(500).json({ error: msg });
       }
     });
+
+    // Every table and view in the schema with its comment (less the
+    // pipelines' internal __materialization_* tables), for the
+    // Documentation page's list of where everything lives.
+    router.get("/tables", async (req: Request, res: Response) => {
+      try {
+        const host = resolveHost();
+        const token = await resolveToken(req, host);
+        const warehouseId = process.env.DATABRICKS_WAREHOUSE_ID;
+        if (!host || !token || !warehouseId) {
+          res.status(500).json({ error: "Workspace auth or DATABRICKS_WAREHOUSE_ID unavailable." });
+          return;
+        }
+        const catalog = resolveCatalog();
+        const schema = resolveSchema();
+        // information_schema shows each caller what they can see: in obo
+        // mode that's the viewer, so cache per viewer.
+        const obo = (process.env.DATABRICKS_AUTH_MODE ?? "sp").toLowerCase() === "obo";
+        const viewer = obo ? String(req.headers["x-forwarded-email"] ?? req.headers["x-forwarded-user"] ?? "") : "";
+        const key = `${catalog}.${schema}|${viewer}`;
+        const cached = tablesCache.get(key);
+        if (req.query.refresh !== "1" && cached && cached.expires > Date.now()) {
+          res.json({ tables: cached.data });
+          return;
+        }
+        const rows = await runStatement(host, token, warehouseId, `
+          SELECT table_name, table_type, comment
+          FROM ${catalog}.information_schema.tables
+          WHERE table_schema = '${schema}' AND NOT startswith(table_name, '__')
+          ORDER BY table_name
+        `);
+        const data: SchemaTable[] = rows.map((r) => ({
+          name: String(r.table_name),
+          type: String(r.table_type ?? ""),
+          comment: r.comment == null ? null : String(r.comment),
+        }));
+        if (tablesCache.size > 500) tablesCache.clear();
+        tablesCache.set(key, { expires: Date.now() + CACHE_TTL_MS, data });
+        res.json({ tables: data });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        console.error("[data-model/tables] error:", msg);
+        res.status(500).json({ error: msg });
+      }
+    });
   }
 
   getEndpoints() {
-    return { erd: "/api/data-model/erd" };
+    return { erd: "/api/data-model/erd", tables: "/api/data-model/tables" };
   }
 }
 
@@ -281,4 +335,4 @@ async function buildErd(
   };
 }
 
-export const dataModelPlugin = toPlugin(DataModelPlugin, "data-model");
+export const dataModelPlugin = toPlugin(DataModelPlugin);

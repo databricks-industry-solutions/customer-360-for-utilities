@@ -15,7 +15,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_outage_events (
   _ingested_at              TIMESTAMP,
   CONSTRAINT fk_foe_date FOREIGN KEY (started_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY
 )
-COMMENT 'Outage events fact. CIM Outage. PK: outage_id.'
+COMMENT 'One row per outage, with its cause, duration and the number of customers affected.'
 AS
 
 SELECT

@@ -12,7 +12,7 @@
 CREATE OR REFRESH MATERIALIZED VIEW ml_ev_detection_features (
   CONSTRAINT non_null_customer_id EXPECT (customer_id IS NOT NULL)
 )
-COMMENT 'Customer-level features for EV detection. Derived from fact_meter_readings_daily. Labels joined from raw_der_customer.has_ev for training/validation only — inference does not use the label. PK: customer_id.'
+COMMENT 'One row per customer: a year of daily-meter features for detecting an EV. has_ev_label is for training only.'
 AS
 
 WITH agr AS (

@@ -32,7 +32,7 @@
 --     agreement slices stay correctly ordered.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_account_reassignment
-COMMENT 'Account ownership reassignment episode — exactly one row. Records the single premise where account ownership transferred from a prior customer (from_customer_id) to the current customer (to_customer_id, agrees with dim_account) at a deterministic mid-month date inside the display window. Consumed by bridge_customer_account (two dated ownership rows) and raw_service_agreement (pre/post agreement split, driving customer_changed_mid_month). PK: account_id (one row only).'
+COMMENT 'One row per account handed from one customer to another mid-month; there is exactly one, for the account-transfer story.'
 AS
 
 -- Candidate transfer date per premise: day 15 of a month 2-4 months before

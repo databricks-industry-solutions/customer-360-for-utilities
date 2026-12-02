@@ -33,12 +33,16 @@
 -- raw_dsm_enrollment.sql already uses to collapse multi-row DER back to one
 -- customer/building.
 
+-- Notes:
+-- customer_id is the current customer, denormalized (its archetype biases
+-- adoption). The schema is wide for the AMI synthesis's convenience.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_der_customer (
   CONSTRAINT non_null_premise_id     EXPECT (premise_id IS NOT NULL),
   CONSTRAINT non_null_service_point_id EXPECT (service_point_id IS NOT NULL),
   CONSTRAINT pv_requires_residential EXPECT (NOT has_pv OR customer_class = 'Residential' OR customer_class = 'Commercial')
 )
-COMMENT 'DER adoption — one row per premise / service point with EV / PV / heat pump / smart thermostat ownership flags + device-specific attributes. DER is a PHYSICAL install on the premise, so it is keyed to the physical spine (service point), not the customer — a multi-site commercial chain customer gets independent DER per site. customer_id is the current customer (denormalized; biases adoption via archetype). Wide schema for AMI-synthesis convenience. Adoption is archetype-biased with realistic eligibility gates (PV requires own + sqft>=800; EV L2 requires >=200A panel) plus tract-level neighborhood-effect clustering. PK: service_point_id. FK: service_point_id -> raw_service_point; premise_id -> raw_premises; customer_id -> raw_customer.'
+COMMENT 'One row per service point, recording which DER it has (EV, rooftop PV, heat pump, smart thermostat) and each device''s attributes.'
 AS
 
 WITH base AS (
@@ -220,8 +224,8 @@ SELECT
   END                                                                AS ev_is_tou_enrolled,
 
   CASE WHEN has_ev THEN
-    -- Install date: roughly uniform 2015 to today, biased newer
-    DATE_ADD(MAKE_DATE(2015, 1, 1), CAST(r_ev_install * 365 * 11 AS INT))
+    -- Install date: roughly uniform 2015 to as_of_date, never after it
+    DATE_ADD(MAKE_DATE(2015, 1, 1), CAST(r_ev_install * LEAST(365 * 11, GREATEST(0, DATEDIFF(DATE'${as_of_date}', MAKE_DATE(2015, 1, 1)))) AS INT))
   END                                                                AS ev_install_date,
 
   -- =============================
@@ -255,8 +259,8 @@ SELECT
   END                                                                AS pv_inverter_type,
 
   CASE WHEN has_pv THEN
-    -- Install date: 2010-today (PV got accessible after 2010 federal credit + cost drops)
-    DATE_ADD(MAKE_DATE(2010, 1, 1), CAST(r_pv_install * 365 * 16 AS INT))
+    -- Install date: 2010 to as_of_date (PV got accessible after 2010 federal credit + cost drops)
+    DATE_ADD(MAKE_DATE(2010, 1, 1), CAST(r_pv_install * LEAST(365 * 16, GREATEST(0, DATEDIFF(DATE'${as_of_date}', MAKE_DATE(2010, 1, 1)))) AS INT))
   END                                                                AS pv_install_date,
 
   CASE WHEN has_pv THEN true END                                     AS pv_net_metered,
@@ -297,8 +301,8 @@ SELECT
   END                                                                AS hp_has_backup_strip,
 
   CASE WHEN has_heat_pump THEN
-    -- Install date: 2010-today (modern heat pump availability + IRA incentives)
-    DATE_ADD(MAKE_DATE(2010, 1, 1), CAST(r_hp_install * 365 * 16 AS INT))
+    -- Install date: 2010 to as_of_date (modern heat pump availability + IRA incentives)
+    DATE_ADD(MAKE_DATE(2010, 1, 1), CAST(r_hp_install * LEAST(365 * 16, GREATEST(0, DATEDIFF(DATE'${as_of_date}', MAKE_DATE(2010, 1, 1)))) AS INT))
   END                                                                AS hp_install_date,
 
   -- Did this HP replace a different heating system? (Useful narrative
@@ -330,8 +334,8 @@ SELECT
   END                                                                AS tstat_dr_enrolled,
 
   CASE WHEN has_smart_thermostat THEN
-    -- Install date: 2014-today (Nest hit market 2011, mainstream by 2014)
-    DATE_ADD(MAKE_DATE(2014, 1, 1), CAST(r_tstat_install * 365 * 12 AS INT))
+    -- Install date: 2014 to as_of_date (Nest hit market 2011, mainstream by 2014)
+    DATE_ADD(MAKE_DATE(2014, 1, 1), CAST(r_tstat_install * LEAST(365 * 12, GREATEST(0, DATEDIFF(DATE'${as_of_date}', MAKE_DATE(2014, 1, 1)))) AS INT))
   END                                                                AS tstat_install_date,
 
   current_timestamp()                                                AS _ingested_at

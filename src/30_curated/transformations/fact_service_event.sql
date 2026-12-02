@@ -27,7 +27,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_service_event (
   CONSTRAINT fk_fse_service_agreement FOREIGN KEY (service_agreement_id) REFERENCES dim_service_agreement (service_agreement_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fse_meter FOREIGN KEY (meter_id) REFERENCES dim_meter (meter_id) NOT ENFORCED RELY
 )
-COMMENT 'Service Event fact — occurrence log of move-in / move-out / rate switch / meter swap. One row per discrete event, sourced from the effective-dated bridges (account_premise_link, service_agreement, meter_installation). FK columns are populated per event type and nullable by design. Powers the CSR journey timeline.'
+COMMENT 'One row per move-in, move-out, rate switch or meter swap. Columns that don''t apply to an event type are NULL.'
 AS
 -- Move-in: every link start is a move-in occurrence.
 WITH move_in AS (

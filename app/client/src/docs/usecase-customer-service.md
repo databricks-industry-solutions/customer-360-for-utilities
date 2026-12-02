@@ -1,26 +1,36 @@
 ## Customer Service
 
-The contact-center and field-service view: resolve the customer in front of you
-faster, and reach out before problems become calls.
+For contact-center and customer-experience teams: understand the customer in
+front of you, and reach the unhappy ones before they call.
 
-### Use cases
+### In the app
 
-- **Whole-customer lookup** — search to a single profile spanning every account,
-  premise, and meter, with current billing, usage, and service status.
-- **Active-outage awareness** — see immediately whether a caller's premise is in
-  a known outage, so agents stop guessing.
-- **Proactive complaint outreach** — the complaint-risk model scores each
-  customer's likelihood of an imminent complaint, so retention effort lands
-  before dissatisfaction does.
+- **Look someone up.** Search by address, city or account in the top bar.
+  The customer drawer shows every account, premise and meter they have,
+  bills, usage, complaints, outages, and a timeline of what changed.
+- **Find who's likely to complain next.** On the [Explorer](app:explorer)
+  map, choose the *Complaint risk (predicted)* layer. *Complaint volume*
+  shows where complaints already came from.
+- **Track satisfaction.** [Customer Satisfaction](app:csat) has CSAT and
+  NPS trends, drivers, the effect of outages and bill shock on scores, and a
+  follow-up queue of customers who need a call back.
 
-### Business value
+### Try in Ask the Map
 
-Shorter handle times and first-contact resolution; fewer repeat calls; retained
-customers who would otherwise have churned quietly.
+- [Show the customers with a high 30-day complaint risk](<ask:Show the customers with a high 30-day complaint risk>)
+- [Show customers whose most recent NPS survey response was a detractor](<ask:Show customers whose most recent NPS survey response was a detractor>)
+- [Rank contact-center queues by number of interactions, highest first.](<ask:Rank contact-center queues by number of interactions, highest first.>)
 
-### Powered by
+### The data behind it
 
-`dim_customer` and the account/premise hierarchy ([the data
-model](doc:data-model)), the complaint-risk `ml_*` table, and the CSAT / FCR
-metric views. Demonstrated today in the **CSAT** view and the customer profile
-drawer.
+- Customers and their accounts: [dim_customer](ws:table/dim_customer),
+  [dim_account](ws:table/dim_account),
+  [bridge_account_premise](ws:table/bridge_account_premise)
+- Contacts and complaints:
+  [fact_csr_interactions](ws:table/fact_csr_interactions),
+  [fact_customer_complaints](ws:table/fact_customer_complaints)
+- Surveys: [fact_survey_responses](ws:table/fact_survey_responses), and the
+  [metric_csat](ws:table/metric_csat), [metric_nps](ws:table/metric_nps) and
+  [metric_fcr](ws:table/metric_fcr) metric views
+- Predictions:
+  [ml_complaint_risk_scores](ws:table/ml_complaint_risk_scores)

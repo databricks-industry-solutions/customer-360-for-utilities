@@ -1,6 +1,6 @@
 // Map constants for the Explorer view: gradient color stops for numeric
 // metrics, a discrete palette for the categorical complaint-theme layer, a
-// zoom → H3 resolution mapping, and a basemap URL.
+// zoom → H3 resolution mapping. The basemap style is map/basemapStyle.ts.
 
 // Numeric gradient (low → high) for "higher = worse" metrics (complaints,
 // outage minutes): a monotonic green → red ramp through warm hues only — no
@@ -94,16 +94,9 @@ export const NUMERIC_LEGEND_GRADIENT_REVERSED = NUMERIC_COLOR_STOPS_REVERSED
 export const HEX_RES_MIN = 5;
 export const HEX_RES_MAX = 9;
 
-// Zoom → H3 resolution. The demo territory is a Michigan county cluster. This is
-// the AUTO default per zoom — deliberately on the granular side (one step finer
-// than the old mapping) so the zoomed-out view isn't a handful of giant hexes.
-// Used until the user pins an absolute level via the density slider.
-export function h3ResolutionForZoom(zoom: number): number {
-  if (zoom <= 7)  return 6;
-  if (zoom <= 9)  return 7;
-  if (zoom <= 11) return 8;
-  return 9;
-}
+// Zoom → H3 resolution: in map/viewport.ts (no Vite dependency, so the Node
+// perf and parity tools share it).
+export { h3ResolutionForZoom } from "./map/viewport";
 
 // Human-facing name + approximate hexagon area for each H3 resolution, so the
 // density slider can show a live readout of which hex size is active (rather
@@ -129,18 +122,18 @@ export function hexResReadout(resolution: number): string {
   return `${name} · res ${resolution}${area}${edge}`;
 }
 
-// Initial view: the demo territory (Southeast Michigan, centered on Detroit).
-export const INITIAL_VIEW = {
-  longitude: -83.2,
-  latitude: 42.45,
-  zoom: 8,
+// Initial view: the demo territory. Defaults to Southeast Michigan (centered on
+// Detroit); a deployment over another territory sets VITE_MAP_CENTER_LAT /
+// VITE_MAP_CENTER_LON (and optionally VITE_MAP_ZOOM) at build time.
+const envNum = (v: string | undefined, fallback: number) => {
+  const n = Number(v);
+  return v && Number.isFinite(n) ? n : fallback;
 };
-
-export const BASEMAP =
-  "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
-
-export const BASEMAP_LIGHT =
-  "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json";
+export const INITIAL_VIEW = {
+  longitude: envNum(import.meta.env.VITE_MAP_CENTER_LON, -83.2),
+  latitude: envNum(import.meta.env.VITE_MAP_CENTER_LAT, 42.45),
+  zoom: envNum(import.meta.env.VITE_MAP_ZOOM, 8),
+};
 
 // Layer metadata. Each entry describes a layer the user can pick from
 // the layer selector, what property it reads, what its scale should be,
@@ -165,8 +158,7 @@ export interface LayerSpec {
   // always but premise_id only ~65% of the time — see fact_customer_complaints
   // premise attribution). The legend keeps its "per customer" framing at every
   // grain and, off customer grain, prints a note so the fixed grain reads as
-  // intentional rather than a mislabel. See docs/feature-backlog.md "grain-aware
-  // complaint metrics" for the deeper Option B (re-grain the numerator).
+  // intentional rather than a mislabel.
   customerAttributed?: boolean;
   // Grains this layer honestly supports. When a grain is not in this list, the
   // grain selector greys it and snap-and-remember kicks in on layer switch.
@@ -219,21 +211,37 @@ export const CUSTOMER_DOT_RADIUS = 4; // base radius (px), scaled by attention
 // RADIUS above) and are unaffected. Fixed pixels made dots occupy the same
 // screen area at every zoom, so at medium zoom (~11-13, one pixel spans tens
 // of meters of ground) dense neighboring premises shingled into blobs.
-// Meters ~= a premise footprint (base 20 m, metric-scaled to ~40 m) and rely
+// Meters ~= a premise footprint (base 15 m, metric-scaled to ~30 m) and rely
 // on the layer's radiusMinPixels/radiusMaxPixels clamps as guard rails: at
-// zoom 12-13 dots clamp to the min (small, separated points, with the
+// zoom 12-14 dots clamp to the min (small, separated points, with the
 // heatmap/hex underlay carrying the density story); at street-level zoom the
 // clamp lifts and dots read about the same as before.
-export const CUSTOMER_DOT_RADIUS_METERS = 20;
+export const CUSTOMER_DOT_RADIUS_METERS = 15;
 
 // Screen-space ceiling for "customer-dots" (radiusMaxPixels). Ground-scale
-// radius means every dot rides this clamp from roughly zoom >= 13.5 up
+// radius means every dot rides this clamp from roughly zoom >= 14.5 up
 // (1 px is only ~1-2 m of ground by then), so above that zoom the layer
-// reads as a uniform field of CUSTOMER_DOT_MAX_PX-diameter dots. Lowered
-// from 7 (too big/blobby at street-level zoom); radiusMinPixels and
-// CUSTOMER_DOT_RADIUS_METERS are unchanged — the mid-zoom (12-13) look was
-// tuned in polish round 2 and only bites above ~z13.5.
-export const CUSTOMER_DOT_MAX_PX = 5;
+// reads as a uniform field of CUSTOMER_DOT_MAX_PX-diameter dots. This cap is
+// what sets the street-level look; radiusMinPixels and
+// CUSTOMER_DOT_RADIUS_METERS set the mid-zoom (12-14) look.
+export const CUSTOMER_DOT_MAX_PX = 4;
+
+// Screen-space floor for "customer-dots" (radiusMinPixels), by zoom. Below
+// ~14 every dot rides this floor (its meters radius is under a pixel), and
+// at zoom 11-12 one pixel spans several city lots, so a fixed 1.5 px floor
+// merged a dense territory into one solid field. The floor shrinks as you
+// zoom out — 0.4 px (under a 1 px dot) at DOT_MIN_PX_FULL_SHRINK_ZOOM and
+// below, up to 1.1 px by DOT_MIN_PX_FULL_SIZE_ZOOM — so dense areas read as
+// texture and density, not a blob.
+export const DOT_MIN_PX_SMALL = 0.4;
+export const DOT_MIN_PX_FULL = 1.1;
+export const DOT_MIN_PX_FULL_SHRINK_ZOOM = 11;
+export const DOT_MIN_PX_FULL_SIZE_ZOOM = 14;
+
+export function dotMinPixelsForZoom(zoom: number): number {
+  const t = (zoom - DOT_MIN_PX_FULL_SHRINK_ZOOM) / (DOT_MIN_PX_FULL_SIZE_ZOOM - DOT_MIN_PX_FULL_SHRINK_ZOOM);
+  return DOT_MIN_PX_SMALL + (DOT_MIN_PX_FULL - DOT_MIN_PX_SMALL) * Math.min(1, Math.max(0, t));
+}
 
 // ────────────────────────────────────────────────────────────────────
 // Continuous hexagon → dots cross-fade (no discrete tier switch)
@@ -315,10 +323,17 @@ export function colorForValue(value: number, min: number, max: number, reversed:
   return hexToRgb(stops[stops.length - 1][1]);
 }
 
-// Discrete RGB for a complaint theme key (categorical lens).
-export function themeColorForKey(key: string): RGB {
-  return hexToRgb(THEME_PALETTE[key] && THEME_PALETTE[key].startsWith("#")
-    ? THEME_PALETTE[key]
-    : DEFAULT_THEME_COLOR);
-}
-
+// "Complaint volume" can be focused on one complaint sub-category via a Theme
+// sub-dropdown. Values are fact_customer_complaints.sub_category; grouped by
+// category for a readable <optgroup> menu. "" = all complaints (the default).
+export const COMPLAINT_THEME_GROUPS: { category: string; options: { value: string; label: string }[] }[] = [
+  { category: "Billing",          options: [{ value: "high_bill_dispute", label: "High bill dispute" }, { value: "unexpected_charges", label: "Unexpected charges" }] },
+  { category: "Billing process",  options: [{ value: "payment_plan_request", label: "Payment plan request" }] },
+  { category: "Customer service", options: [{ value: "long_hold_time", label: "Long hold time" }, { value: "rude_agent", label: "Rude agent" }] },
+  { category: "Outage",           options: [{ value: "extended_outage", label: "Extended outage" }, { value: "restoration_delay", label: "Restoration delay" }, { value: "frequent_outages", label: "Frequent outages" }] },
+  { category: "Program",          options: [{ value: "dsm_rebate_delay", label: "Rebate delay" }, { value: "ev_program_enrollment", label: "EV program enrollment" }] },
+  { category: "Service quality",  options: [{ value: "voltage_fluctuation", label: "Voltage fluctuation" }, { value: "brownout", label: "Brownout" }] },
+];
+export const COMPLAINT_THEME_LABEL: Record<string, string> = Object.fromEntries(
+  COMPLAINT_THEME_GROUPS.flatMap((g) => g.options.map((o) => [o.value, o.label])),
+);

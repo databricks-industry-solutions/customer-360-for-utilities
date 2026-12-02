@@ -20,8 +20,12 @@
 --     probability draw (seeded by premise_id) — a chain shows partial portfolio
 --     adoption (some sites in, some out).
 --
--- Volume: rises above the old customer-grained count via the Rule A / Rule C
--- multi-site fan-out (a PV chain at 5 sites → 5 solar enrollments, not 1).
+-- Volume follows premises, not customers: the Rule A / Rule C multi-site
+-- fan-out gives one enrollment per site (a PV chain at 5 sites → 5 solar
+-- enrollments, not 1).
+
+-- Notes:
+-- Current customers only.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_dsm_enrollment (
   CONSTRAINT non_null_enrollment_id EXPECT (enrollment_id IS NOT NULL),
@@ -30,7 +34,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_dsm_enrollment (
   CONSTRAINT non_null_program_id    EXPECT (program_id IS NOT NULL),
   CONSTRAINT valid_status EXPECT (enrollment_status IN ('enrolled','completed','cancelled','pending'))
 )
-COMMENT 'DSM Enrollment — premise-grained program enrollments, one row per (customer, program, premise). Every program is a physical install/service, so premise_id is carried. DER-driven programs attach to the premise holding the device (raw_der_customer, is_der_host); residential non-device programs stay one per customer at a seeded-pick premise; commercial DR/audit are a per-premise partial draw. Derived deterministically from der_adoption, liheap_eligible, and archetype-driven uptake. Current customers only. PK: enrollment_id. FK: customer_id -> raw_customer; program_id -> dsm_program; premise_id -> raw_premises.'
+COMMENT 'One row per customer, program and premise enrollment (efficiency, demand response, solar, audit or rate programs). Device programs sit at the premise with the device.'
 AS
 
 WITH
@@ -38,8 +42,7 @@ WITH
 -- One row per PREMISE = the DER host (smallest service_point per premise). The
 -- has_* device flags in raw_der_customer are already gated to the host, so the
 -- host row is the premise's DER truth; sub-metered commercial siblings are
--- dropped here. Replaces the old der_by_customer collapse, which discarded the
--- premise by keeping one row per CUSTOMER.
+-- dropped here. Grouping by customer would discard the premise.
 premise_der AS (
   SELECT * FROM (
     SELECT d.*,

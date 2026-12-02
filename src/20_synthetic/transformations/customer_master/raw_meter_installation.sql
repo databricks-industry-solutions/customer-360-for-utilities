@@ -24,7 +24,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_meter_installation (
   CONSTRAINT valid_installation_status      EXPECT (installation_status IN ('active','removed')),
   CONSTRAINT removal_after_install          EXPECT (removal_date IS NULL OR removal_date >= installation_date)
 )
-COMMENT 'Meter Installation — effective-dated bridge placing a meter on a service point/premise for a date range. One current row per service point for single-meter points; two rows (original removed + replacement current) for the ~7% meter-swap cohort. removal_date is the next meter''s install date (NULL if current); to_meter_number is the swap-in meter (NULL if current). This is how the service point ↔ meter relationship is captured over time, so a meter reading resolves to the meter that was installed when the reading was taken. PK: meter_installation_id. FK: meter_number -> raw_meter, service_point_id -> raw_service_point.'
+COMMENT 'One row per meter''s period on a service point. A swapped meter has a removed period and the new meter a current one, so each reading resolves to the meter in place at the time.'
 AS
 
 WITH installs AS (

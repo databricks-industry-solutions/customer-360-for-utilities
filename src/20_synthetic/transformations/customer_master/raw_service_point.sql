@@ -18,7 +18,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_service_point (
   CONSTRAINT non_null_service_location_id EXPECT (service_location_id IS NOT NULL),
   CONSTRAINT valid_phase_code             EXPECT (phase_code IN ('single_phase','three_phase'))
 )
-COMMENT 'Service Point — CIM UsagePoint (point of delivery). One per premise_service_attrs, except large commercial buildings (sqft >= 25,000) which get 2-5 sub-metered service_points sharing the same premise_service_attrs. Captures physical service-delivery point characteristics (voltage, amperage, phase) and AMI-enabled flag. n_service_points is the sibling count sharing this service_location (1 for the non-submetered case). PK: service_point_id. FK: service_location_id -> premise_service_attrs. CIM: UsagePoint.'
+COMMENT 'One row per service point (where electricity is delivered and metered). One per premise, except large commercial buildings, which have 2-5 sub-metered points.'
 AS
 
 WITH sized AS (

@@ -15,13 +15,17 @@
 -- We EXPLODE a per-customer monthly session count to materialize sessions
 -- with realistic spread across the month.
 
+-- Notes:
+-- Current customers only (prior customers excluded), each joined to the
+-- customer's single primary account.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_portal_session (
   CONSTRAINT non_null_session_id  EXPECT (session_id IS NOT NULL),
   CONSTRAINT non_null_customer_id EXPECT (customer_id IS NOT NULL),
   CONSTRAINT valid_platform       EXPECT (platform IN ('web','ios','android')),
   CONSTRAINT positive_duration    EXPECT (duration_seconds > 0)
 )
-COMMENT 'Portal Session — one row per utility web/app login. ~1.5M rows over 2017+2018. Archetype-biased session frequency. Current customers only (prior-customer customers excluded); joined to the customer''s single primary account. PK: session_id. FK: customer_id -> raw_customer.'
+COMMENT 'One row per web or mobile-app portal login by a current customer.'
 AS
 
 WITH
@@ -63,13 +67,26 @@ customer_months AS (
     abs(xxhash64(c.customer_id, y.year, m.month, 'sess_count', ${random_seed}))
       / CAST(9223372036854775807 AS DOUBLE) AS r_count
   FROM ${customer_master_schema}.raw_customer c
+  -- Standard/corporate_parent accounts only (no chain fan-out). A customer can
+  -- hold two (relocation, second home); the QUALIFY below keeps one per month.
   JOIN ${customer_master_schema}.raw_customer_account a
     ON a.customer_id = c.customer_id
-   AND a.account_group IN ('standard','corporate_parent')   -- exactly one account per current customer (no chain fan-out)
+   AND a.account_group IN ('standard','corporate_parent')
   LEFT JOIN ee_participants ee ON ee.customer_id = c.customer_id
   CROSS JOIN years y
   CROSS JOIN months m
   WHERE NOT c.is_prior_customer                              -- current customers only
+  -- One account per customer-month: the newest account opened by month end
+  -- (so pre-move months stay on the old account), else the earliest. Without
+  -- it a two-account customer drew every month twice and duplicated the ids.
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY c.customer_id, y.year, m.month
+    ORDER BY
+      CASE WHEN a.account_opened_date <= LAST_DAY(MAKE_DATE(y.year, m.month, 1)) THEN 0 ELSE 1 END,
+      CASE WHEN a.account_opened_date <= LAST_DAY(MAKE_DATE(y.year, m.month, 1)) THEN a.account_opened_date END DESC,
+      a.account_opened_date,
+      a.account_id
+  ) = 1
 ),
 
 with_count AS (

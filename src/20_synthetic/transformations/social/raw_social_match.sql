@@ -19,7 +19,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_social_match (
   CONSTRAINT valid_confidence       EXPECT (confidence_band IN ('high','medium','low')),
   CONSTRAINT valid_score            EXPECT (match_score BETWEEN 0.0 AND 1.0)
 )
-COMMENT 'Social Match - confidence band for the (mention -> customer) link. Real-world social data isn''t directly customer-linked; this models the fuzzy-match step. PK: match_id. FK: mention_id -> social_mention.'
+COMMENT 'One row per social post matched to a customer, with how confident the match is. Social posts carry no customer id, so this models the fuzzy matching.'
 AS
 
 WITH base AS (

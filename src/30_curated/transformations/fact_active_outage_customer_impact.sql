@@ -23,7 +23,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_active_outage_customer_impact (
   CONSTRAINT fk_faoci_service_point FOREIGN KEY (service_point_id) REFERENCES dim_service_point (service_point_id) NOT ENFORCED RELY,
   CONSTRAINT fk_faoci_premise FOREIGN KEY (premise_id) REFERENCES dim_premise (premise_id) NOT ENFORCED RELY
 )
-COMMENT 'Active Outage Customer Impact fact — (active outage x customer) fan-out of the customers currently without power. Durable BIGINT keys; active_outage_id joins fact_active_outage_event.'
+COMMENT 'One row per customer currently without power, per open outage.'
 AS
 
 SELECT

@@ -16,7 +16,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_payment_plan (
   CONSTRAINT valid_status          EXPECT (plan_status IN ('active','completed','defaulted','cancelled')),
   CONSTRAINT positive_balance      EXPECT (initial_balance_usd > 0)
 )
-COMMENT 'Payment Plan agreements. Customers with previous_balance > $300 are offered a plan; ~60% accept. Cost_stressed defaults more often. PK: plan_id. FK: customer_id -> raw_customer.'
+COMMENT 'One row per payment-plan agreement, offered to customers carrying a balance over $300.'
 AS
 
 WITH

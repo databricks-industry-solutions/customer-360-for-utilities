@@ -33,7 +33,7 @@ CREATE OR REFRESH MATERIALIZED VIEW peer_monthly_usage_benchmark (
   _ingested_at          TIMESTAMP,
   CONSTRAINT pk_pmub PRIMARY KEY (peer_building_subtype, peer_sqft_band, year, month)
 )
-COMMENT 'Per-month kWh benchmark for each (peer_building_subtype, peer_sqft_band, year, month), where the peer group is each account''s OWN premise size/type (not the customer anchor). PK: (peer_building_subtype, peer_sqft_band, year, month). Joined into the customer bill view to show "you vs your peer p75" by month. peer_n_customers counts distinct accounts (≈ sites) in the group.'
+COMMENT 'One row per peer group (building type, size band) per month: average and percentile kWh, for comparing a premise with similar ones.'
 AS
 
 WITH account_monthly AS (

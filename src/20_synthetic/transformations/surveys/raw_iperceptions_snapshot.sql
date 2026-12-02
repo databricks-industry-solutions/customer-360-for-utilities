@@ -8,15 +8,15 @@
 -- demonstrating a real Customer 360 pattern: the lakehouse has to absorb
 -- legacy data from deprecated tools.
 --
--- ~3K snapshots (we sample a small fraction of the customer base that
--- existed in 2015-2016; some customers will have multiple snapshots).
+-- A small sample of the customer base that existed in 2015-2016; some
+-- customers have multiple snapshots.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_iperceptions_snapshot (
   CONSTRAINT non_null_snapshot_id  EXPECT (snapshot_id IS NOT NULL),
   CONSTRAINT non_null_customer_id  EXPECT (customer_id IS NOT NULL),
   CONSTRAINT valid_snapshot_date   EXPECT (snapshot_date BETWEEN DATE'2015-01-01' AND DATE'2016-12-31')
 )
-COMMENT 'iPerceptions web-intercept survey snapshots, frozen 2015-2016. The utility deprecated this platform in 2017 (replaced by Qualtrics). Retained as legacy CX data. Demonstrates how the lakehouse absorbs deprecated-tool history. ~3K rows. PK: snapshot_id. FK: customer_id -> raw_customer.'
+COMMENT 'One row per iPerceptions website-intercept survey response, 2015-2016. Legacy data kept from before the move to Qualtrics in 2017.'
 AS
 
 WITH

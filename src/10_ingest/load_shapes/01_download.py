@@ -65,7 +65,7 @@ print(f"Volume path: {volume_path}")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 0: Skip-if-exists scope check
+# MAGIC ## Step 0: Skip-if-exists scope check
 
 # COMMAND ----------
 
@@ -125,7 +125,7 @@ print(f"Temp dir: {_tmp_dir}")
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 1: List & download CSVs from OEDI S3 (parallel)
+# MAGIC ## Step 1: List & download CSVs from OEDI S3 (parallel)
 
 # COMMAND ----------
 
@@ -203,7 +203,7 @@ if failed:
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ## Phase 2: Copy local CSVs → UC volume
+# MAGIC ## Step 2: Copy local CSVs → UC volume
 
 # COMMAND ----------
 

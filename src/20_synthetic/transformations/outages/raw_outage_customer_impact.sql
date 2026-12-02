@@ -1,5 +1,5 @@
 -- Outage Customer Impact — one row per (outage, affected customer).
--- ~1M rows targeting SAIFI ~1.5 (avg 1.5 outage-impacts per customer/yr).
+-- Targets SAIFI ~1.5 (avg 1.5 outage-impacts per customer/yr).
 --
 -- Pattern: every customer in the affected circuit has probability
 -- (affected_count / circuit_size) of being hit, decided per-pair by
@@ -21,7 +21,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_outage_customer_impact (
   CONSTRAINT non_null_customer   EXPECT (customer_id IS NOT NULL),
   CONSTRAINT positive_minutes    EXPECT (minutes_out > 0)
 )
-COMMENT 'Outage Customer Impact — CIM CustomerOutage fan-out. One row per (outage_id, customer_id) for customers in the outages circuit who were hit. PK: impact_id. FK: outage_id -> outage_event, customer_id -> raw_customer.'
+COMMENT 'One row per outage and affected customer, with how long that customer was out.'
 AS
 
 WITH

@@ -8,6 +8,10 @@
 -- Annual recertification: physician must sign off each year. Some
 -- customers have lapsed (expiration_date in the past).
 
+-- Notes:
+-- Prior customers are excluded. Feeds priority_restoration_flag in
+-- outage_customer_impact.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_critical_care_registration (
   CONSTRAINT non_null_registration_id EXPECT (registration_id IS NOT NULL),
   CONSTRAINT non_null_customer_id     EXPECT (customer_id IS NOT NULL),
@@ -15,7 +19,7 @@ CREATE OR REFRESH MATERIALIZED VIEW raw_critical_care_registration (
     'oxygen_concentrator','dialysis','ventilator','cpap','iv_pump','feeding_pump','other'
   ))
 )
-COMMENT 'Critical Care registration. One row per current customer with medical-equipment dependency on continuous power (prior-customer customers excluded). Drives priority_restoration_flag in outage_customer_impact and the CSR view critical-care banner. PK: registration_id. FK: customer_id -> raw_customer.'
+COMMENT 'One row per current customer registered as depending on powered medical equipment. These customers get priority restoration in outages.'
 AS
 
 WITH

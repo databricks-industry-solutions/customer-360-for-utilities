@@ -11,7 +11,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_program (
   program_status       STRING,
   _ingested_at         TIMESTAMP
 )
-COMMENT 'DSM/EE (demand-side management / energy-efficiency) program dimension. Pass-through catalog from raw_dsm_program. program_id is the natural-code key.'
+COMMENT 'One row per demand-side management or energy-efficiency program offered.'
 AS
 
 SELECT

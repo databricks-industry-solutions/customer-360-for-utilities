@@ -13,7 +13,7 @@ CREATE OR REFRESH MATERIALIZED VIEW ref_cx_targets (
   jdpower_value DOUBLE,
   acsi_value    DOUBLE
 )
-COMMENT 'CX target/benchmark reference seed. One row per (metric, year, segment) with the internal goal and, for csat, external J.D. Power / ACSI benchmark figures. Static catalog, not synthesized from data.'
+COMMENT 'One row per CX metric, year and segment: the internal target and, for CSAT, external industry benchmarks.'
 AS
 SELECT
   metric,

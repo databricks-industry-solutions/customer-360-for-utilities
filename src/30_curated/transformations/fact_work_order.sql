@@ -45,7 +45,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_work_order (
   CONSTRAINT fk_fwo_account       FOREIGN KEY (account_id)       REFERENCES dim_account       (account_id)       NOT ENFORCED RELY,
   CONSTRAINT fk_fwo_date          FOREIGN KEY (created_date_key) REFERENCES dim_date          (date_key)         NOT ENFORCED RELY
 )
-COMMENT 'Work order fact. One row per field-service work order. premise_id is always non-NULL; service_point_id and meter_id are NULL for premise-only orders. customer_id and account_id are resolved as-of the work timestamp through hierarchy_version (nullable when the premise had no active customer at that time). Out of scope: crew, skills, inventory, detailed task steps. PK: work_order_id. FK: premise_id -> dim_premise, service_point_id -> dim_service_point (nullable), customer_id -> dim_customer (nullable), account_id -> dim_account (nullable).'
+COMMENT 'One row per field-service work order. Customer and account are those at the premise when the work was done (NULL if it was vacant).'
 AS
 
 WITH

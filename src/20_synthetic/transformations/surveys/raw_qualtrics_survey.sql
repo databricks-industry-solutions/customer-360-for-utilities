@@ -2,8 +2,12 @@
 -- Small lookup table (~12 rows) describing the surveys that exist in
 -- the qualtrics_response table. PK: survey_id.
 
+-- Notes:
+-- 4 quarterly NPS surveys, the continuous post-call CSAT survey, and 2-3 custom
+-- outage / DSM follow-ups.
+
 CREATE OR REFRESH MATERIALIZED VIEW raw_qualtrics_survey
-COMMENT 'Qualtrics survey metadata. ~12 surveys across 2017+2018 (4 quarterly NPS, post-call CSAT continuous, 2-3 custom outage / DSM follow-ups). PK: survey_id.'
+COMMENT 'One row per Qualtrics survey: quarterly NPS, continuous post-call CSAT, and outage, program and move follow-ups.'
 AS
 
 SELECT * FROM VALUES

@@ -1,6 +1,7 @@
--- Date dimension. Covers 2014-2020 to encompass all demo data
--- (SAP legacy starts 2014, AMI runs 2017-2018, social goes to 2018).
--- ~2,500 rows.
+-- Date dimension: from 1 Jan of the earlier of (four years before as_of_date,
+-- the start of the history_months window) through 31 Dec two years after
+-- as_of_date. Sources dated outside that range (e.g. a longer legacy CIS
+-- history) need the bounds widened, or their date_key FKs have no dim_date row.
 
 CREATE OR REFRESH MATERIALIZED VIEW dim_date (
   date_key     INT NOT NULL PRIMARY KEY RELY,
@@ -18,11 +19,15 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_date (
   tou_day_type STRING,
   _ingested_at TIMESTAMP
 )
-COMMENT 'Date dimension covering 2014-2020 to span all demo data. date_key is the yyyymmdd integer natural key. One row per calendar day.'
+COMMENT 'One row per calendar day, from four years before the as-of date through two years after.'
 AS
 
 WITH date_seq AS (
-  SELECT EXPLODE(SEQUENCE(DATE'2014-01-01', DATE'2020-12-31', INTERVAL 1 DAY)) AS d
+  SELECT EXPLODE(SEQUENCE(
+    LEAST(MAKE_DATE(YEAR(DATE'${as_of_date}') - 4, 1, 1),
+          TRUNC(ADD_MONTHS(DATE'${as_of_date}', -CAST('${history_months}' AS INT)), 'YEAR')),
+    MAKE_DATE(YEAR(DATE'${as_of_date}') + 2, 12, 31),
+    INTERVAL 1 DAY)) AS d
 )
 
 SELECT

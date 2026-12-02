@@ -10,20 +10,19 @@
 --     (derived from bridge_account_premise.tenancy_type='owner_occupied';
 --     no new raw data).
 --   • landlord_agreement — the one case where the owner is NOT the current
---     account holder: the single landlord-hero party from
---     raw_landlord_portfolio, who owns 10 premises a tenant currently pays
---     for (new raw data — see that file, and its vacancy episode threaded
---     through raw_customer.sql / raw_customer_account.sql /
---     raw_account_premise_link.sql).
+--     account holder: a landlord portfolio party (raw_landlord_portfolio)
+--     that owns premises tenants pay for. Its vacancy and sale fixtures
+--     are threaded through raw_customer.sql, raw_customer_account.sql and
+--     raw_account_premise_link.sql.
 -- For one showcase premise, the original landlord edge is closed
 -- (is_current=false, owns_to set) and a successor edge is open
 -- (is_current=true), modeling a property sale.
 --
--- display_name is a small, deliberately sparse readable label for the two
--- "hero" rows the demo narrative calls for: the landlord portfolio and
--- one representative chain. NULL everywhere else — dim_customer itself
--- carries no name field by design (profile-only, no PII), so this is the one
--- place a readable label lives.
+-- display_name is a small, deliberately sparse readable label for two
+-- kinds of party: the landlord portfolio and one representative chain.
+-- NULL everywhere else — dim_customer itself carries no name field by
+-- design (profile-only, no PII), so this is the one place a readable label
+-- lives.
 --
 -- PK: premise_owner_link_id uses owns_from in the hash to handle the
 -- divestiture case where two rows share the same (party_id, premise_id, basis).
@@ -41,7 +40,7 @@ CREATE OR REFRESH MATERIALIZED VIEW bridge_premise_owner (
   CONSTRAINT fk_bpo_party   FOREIGN KEY (party_id)   REFERENCES dim_customer (customer_id) NOT ENFORCED RELY,
   CONSTRAINT fk_bpo_premise FOREIGN KEY (premise_id) REFERENCES dim_premise (premise_id)   NOT ENFORCED RELY
 )
-COMMENT 'Ownership edge — sparse, dated, account-backed owner->premise edge. basis: owner_pays (multi-site chain consolidated billing) | owner_occupied (account holder owns the home they live in) | landlord_agreement (tenant pays, owner on file for reversion). Not a separate owner dimension — party_id is always a dim_customer party. display_name is a readable label populated only for a few showcase parties; NULL elsewhere. owns_to and is_current are live values: one landlord_agreement row is closed (is_current=false, owns_to set) and its successor row is open (is_current=true), representing a property sale. PK: premise_owner_link_id. FK: party_id -> dim_customer.customer_id, premise_id -> dim_premise.premise_id.'
+COMMENT 'One row per premise owner per period of ownership, for premises with an owner on file. basis says how the owner is known.'
 AS
 
 WITH owner_pays AS (
@@ -111,7 +110,7 @@ landlord_agreement AS (
   WHERE lp.is_divestiture_showcase
 ),
 
--- Hero display names: the landlord portfolio always gets one; ONE representative
+-- Display-name picks: the landlord portfolio always gets one; ONE representative
 -- owner_pays chain — the biggest by premise count, deterministic tie-break on
 -- party_id — gets the other, so most chains stay unnamed (display_name NULL).
 hero_chain AS (

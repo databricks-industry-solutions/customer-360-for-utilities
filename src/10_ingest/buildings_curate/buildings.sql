@@ -3,6 +3,10 @@
 -- contract: snake_case columns, two-letter state codes, native GEOMETRY
 -- types, and explicit null-out of records with non-WGS84 coordinates.
 
+-- Notes:
+-- County-filtered at download time to target_geoids (the default scope is the
+-- Detroit tri-county area; the source covers all US buildings).
+
 CREATE OR REFRESH MATERIALIZED VIEW curated_buildings (
   CONSTRAINT non_null_building_id EXPECT (building_id IS NOT NULL),
   CONSTRAINT non_null_state_code EXPECT (state_code IS NOT NULL),
@@ -11,7 +15,7 @@ CREATE OR REFRESH MATERIALIZED VIEW curated_buildings (
     OR (latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180)
   )
 )
-COMMENT 'Curated FEMA/ORNL USA Structures — buildings with occupancy classification, footprint geometry, and centroid point, county-filtered at download time to target_geoids (~1.55M rows for the default Detroit tri-county scope; the source dataset is ~125M US buildings nationally). Two-letter state codes; latitude/longitude in WGS84. PK: building_id. Source: raw_buildings.'
+COMMENT 'One row per building in the configured counties (FEMA/ORNL USA Structures), with occupancy class, footprint and centroid. The pool premises are sampled from.'
 AS
 SELECT
   UUID                                    AS building_id,

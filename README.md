@@ -84,6 +84,27 @@ things are worth understanding before you dig into the pipeline:
 
 ## Quickstart
 
+**Who can open the app = who can see customer data.** Outside the `internal`
+target, the app reads everything as its service principal. Grant app access
+(`app_access_permissions`) only to people cleared to see customer PII. It has no
+default, so a deploy fails until you set it — and because it's a list, it can't
+be passed with `--var`. Put it in `.databricks/bundle/<target>/variable-overrides.json`
+(gitignored), e.g. for the default `dev` target:
+
+```json
+{
+  "app_access_permissions": [
+    { "level": "CAN_VIEW", "group_name": "<your-pii-cleared-group>" }
+  ]
+}
+```
+
+`CAN_VIEW` on the app is `CAN_USE` (open the app); the same list gets `CAN_VIEW`
+on the bundle's jobs and pipelines. A workspace-wide group (`users` /
+`account users`) is rejected by `app/scripts/check-release-config.py` unless the
+target also sets `app_access_allow_all_users: "true"` (meant only for demo
+workspaces; never on `external`).
+
 ```bash
 # 1. Point at your environment. The catalog must already exist; the schema is
 #    created for you. These two vars are the only things you must set.
@@ -95,14 +116,42 @@ databricks bundle deploy \
 # 2. Run the end-to-end data + ML pipeline (one Job orchestrates everything).
 databricks bundle run customer_360_job
 
-# 3. (Apps) build the app, deploy, create its focus-set table, grant the SP,
-#    then start it.
+# 3. (Apps) build the app, deploy, create its focus-set table, cut the
+#    basemap, grant the SP, then start it.
 (cd app && npm install && npm run build)
 databricks bundle deploy --var catalog=my_catalog --var schema=customer_360
 databricks bundle run app_focus_set_setup
+databricks bundle run basemap_refresh           # map tiles; then monthly on its own
 bash app/scripts/grant-permissions.sh          # CATALOG=.. SCHEMA=.. WAREHOUSE_ID=..
 databricks bundle run customer_360              # start the app
+# 4. Once, on a new target: re-sync Lakebase so the now-started app's service
+#    principal gets its read grants (step 2 ran before it had a Postgres role).
+databricks bundle run lakebase_refresh
 ```
+
+**Documentation lives in the app.** Its Documentation page links to every
+workspace asset this deployment uses and has the how-to pages: refresh,
+retrain, change the Genie space, use your own data, access, troubleshooting.
+For the jobs, pipelines, MLflow experiment and Lakebase project to be linked,
+build after a deploy with the target and profile you deploy with:
+`BUNDLE_TARGET=<target> BUNDLE_PROFILE=<profile> npm run build`.
+
+**Lakebase is required.** Drawers and search read from Lakebase Postgres
+(Autoscaling, AWS or Azure), which the bundle creates per target (project
+`lakebase_project_id`). The workspace must have Lakebase Autoscaling enabled;
+endpoints scale to zero when idle.
+
+The Lakebase refresh (`lakebase_refresh`) runs as the bundle deployer, who
+owns the Lakebase project, the synced tables and their sync pipeline. For a
+long-lived deployment, consider moving it to a service principal so it
+doesn't depend on one person. That takes `run_as` on `lakebase_refresh` and
+`pipe_serving`, `CAN_MANAGE` on the project, and a Postgres role for the
+service principal (bundle `postgres_roles`) in `DATABRICKS_SUPERUSER`. It
+needs that role to build indexes on the synced tables and grant the app read
+access. Set this up before the first refresh, so the service principal
+creates the sync pipeline. Changing an existing pipeline's owner needs a
+metastore admin; otherwise, recreate the synced tables as the service
+principal.
 
 ## Architecture (at a glance)
 

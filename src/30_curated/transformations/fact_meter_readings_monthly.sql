@@ -47,7 +47,7 @@ CREATE OR REFRESH MATERIALIZED VIEW fact_meter_readings_monthly (
   CONSTRAINT fk_fmrm_service_point FOREIGN KEY (service_point_id) REFERENCES dim_service_point (service_point_id) NOT ENFORCED RELY,
   CONSTRAINT fk_fmrm_date FOREIGN KEY (month_end_date_key) REFERENCES dim_date (date_key) NOT ENFORCED RELY
 )
-COMMENT 'Monthly meter readings, aggregated from fact_meter_readings_daily with as-of account/customer attribution against dim_service_agreement. Grain: (account_id, service_point_id, month_end_date_key) — one row per service point per month per account. customer_id and premise_id are month-end attributions (as of the last reading date in the month), not whole-month invariants. customer_changed_mid_month=true when the customer changed during that month. Component channels: kwh_base, kwh_ev, kwh_pv, kwh_hp, kwh_tstat_savings.'
+COMMENT 'One row per service point per account per month, split into base load, EV, PV, heat pump and thermostat savings. Customer and premise are as of the month''s last reading.'
 AS
 
 WITH agr AS (

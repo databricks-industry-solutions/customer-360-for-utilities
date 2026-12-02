@@ -1,27 +1,30 @@
--- Landlord portfolio (internal helper) — the single source of the
--- landlord-hero synthetic narrative: ONE
--- named landlord/portfolio party owning exactly 10 existing residential
--- premises, including one historical vacancy where the landlord itself was
--- briefly the billing party (basis='landlord_agreement' in the curated
--- bridge_premise_owner edge — see that file for the owner_pays/owner_occupied
--- edges, which are derived straight from already-curated tables and need no
--- new raw data).
+-- Landlord portfolio fixture: one named landlord party that owns exactly
+-- 10 existing residential premises. Two of them carry fixture episodes so
+-- the ownership and occupancy paths have something to exercise:
+--   rn = 1  vacancy showcase: a historical vacancy where the landlord itself
+--           was briefly the billing party (basis='landlord_agreement' in
+--           bridge_premise_owner).
+--   rn = 2  divestiture showcase: the premise was sold. bridge_premise_owner
+--           closes the landlord edge at divestiture_date and opens a
+--           successor edge for the buyer.
+-- The owner_pays and owner_occupied edges are derived from already-curated
+-- tables and need no new raw data.
 --
--- Deliberately additive: reads only raw_premises (not raw_premise_customer_map
--- or raw_customer) so it slots into the DAG ahead of raw_customer with zero
--- risk of a cycle, and does not touch the current-customer assignment those
--- files already make — it only adds a parallel ownership fact for premises
--- the map is already generating as ordinary residential premises.
+-- Reads only raw_premises (not raw_premise_customer_map or raw_customer), so
+-- it sits ahead of raw_customer in the DAG and does not change the
+-- current-customer assignment. It only adds a parallel ownership fact for
+-- premises that are already generated as ordinary residential premises.
 --
--- Selection is deterministic top-10 by hash rank (not a % threshold) so the
--- portfolio size is exactly 10 regardless of sample size or re-runs with the
--- same seed. rn = 1 is arbitrarily but deterministically the vacancy showcase.
+-- Selection is a deterministic top-10 by hash rank (not a % threshold), so
+-- the portfolio is exactly 10 premises at any sample size, and re-runs with
+-- the same seed pick the same premises. Read by raw_customer,
+-- raw_customer_account, raw_account_premise_link and bridge_premise_owner.
 
 CREATE OR REFRESH MATERIALIZED VIEW raw_landlord_portfolio (
   CONSTRAINT non_null_premise_id EXPECT (premise_id IS NOT NULL),
   CONSTRAINT non_null_owner_id   EXPECT (owner_customer_id IS NOT NULL)
 )
-COMMENT 'Landlord portfolio (internal helper) — the 10 residential premises owned by the single landlord-hero party, plus which ones carry the showcase episodes. rn=1 is the vacancy showcase (landlord was briefly the billing party). rn=2 is the divestiture showcase (the property was sold; bridge_premise_owner closes the landlord edge at divestiture_date and opens a successor edge for the buyer). Read by raw_customer, raw_customer_account/raw_account_premise_link (vacancy episode), and bridge_premise_owner (curated, the landlord_agreement edges). PK: premise_id. FK: premise_id -> premises.'
+COMMENT 'One row per residential premise owned by the demo landlord, marking the one used for the vacancy story and the one sold during the window.'
 AS
 
 WITH pool AS (

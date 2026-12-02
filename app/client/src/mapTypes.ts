@@ -91,6 +91,8 @@ export interface PointRow {
   critical_care_flag: boolean;
   liheap_eligible: boolean;
   recent_complaint_count_90d: number;
+  // In-window complaints pinned to this dot's premise (premise grain).
+  premise_complaint_count_90d: number;
   recent_outage_minutes_90d: number;
   digital_adoption_score: number;
   complaint_risk_pct: number | null;
@@ -111,7 +113,7 @@ export interface Bounds {
 
 // The active focus cohort, as reported by /api/focus/{set,summary}. `extent` is
 // the cohort's lat/lon bounding box (null when empty) — used to frame-to-fit.
-// `grain` and `subjectKey` are null for legacy cohorts.
+// `grain` and `subjectKey` are null for cohorts saved before they existed.
 export interface FocusSummary {
   active: boolean;
   // Service-location grain — the default counting unit, matches the FocusPanel
@@ -122,7 +124,40 @@ export interface FocusSummary {
   cohortCustomers: number;
   territoryCustomers: number;
   extent: Bounds | null;
-  // Grain-contract fields (null = legacy/pre-grain-contract cohort).
+  // Grain fields (null = cohort saved before they existed).
   grain: "customer" | "account" | "premise" | null;
   subjectKey: string | null;
 }
+
+export interface ProgramRow {
+  program_id: string;
+  program_name: string;
+  program_type: string;
+  customer_segment: string;
+  rebate_amount_usd: number;
+  avg_annual_kwh_saved: number;
+  n_enrolled: number;
+}
+
+export interface ActiveOutageIncidentRow {
+  active_outage_id: string;
+  circuit_id: number;
+  centroid_lat: number;
+  centroid_lon: number;
+  cause_code: string;
+  weather_category: string;
+  crew_status: string;
+  n_customers_out: number;
+  n_critical_care_out: number;
+  started_at: string;
+  minutes_out_so_far: number;
+  estimated_restoration_at: string;
+  eta_minutes: number;
+  is_major_event_day: boolean;
+}
+
+export interface TerritoryRow { min_lat: number; max_lat: number; min_lon: number; max_lon: number; }
+
+// Stable empty array so `genieCustomers` keeps a constant reference when no
+// Genie filter is active (avoids needless deck layer rebuilds).
+export const EMPTY_ROWS: PointRow[] = [];

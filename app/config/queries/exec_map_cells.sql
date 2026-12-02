@@ -102,7 +102,11 @@ customers_in_view AS (
       OR EXISTS (
         SELECT 1 FROM {{catalog}}.{{schema}}.fact_customer_complaints cc
         CROSS JOIN {{catalog}}.{{schema}}.curated_demo_config cfg
-        WHERE cc.customer_id = c.customer_id
+        WHERE (cc.customer_id = c.customer_id
+               -- Premise grain also keeps a premise with a pinned theme complaint
+               -- filed by someone else (e.g. a prior occupant), so its count
+               -- matches the complaints listed for it.
+               OR (:grain = 'premise' AND cc.premise_id = p.premise_id))
           AND cc.sub_category = :complaint_theme
           AND cc.complaint_date BETWEEN DATE_SUB(cfg.as_of_date, cfg.complaint_window_days) AND cfg.as_of_date
       )
@@ -129,6 +133,9 @@ cell_customer_metrics AS (
   SELECT
     h3_index_long,
     COUNT(*)                                                            AS n_customers,
+    -- Each customer once (a multi-site customer can hold several premises in a
+    -- cell): the customer-grain complaints_per_1k denominator.
+    COUNT(DISTINCT customer_id)                                         AS n_distinct_customers,
     SUM(CASE WHEN customer_class = 'Residential' THEN 1 ELSE 0 END)     AS n_residential,
     SUM(CASE WHEN customer_class = 'Commercial'  THEN 1 ELSE 0 END)     AS n_commercial,
     SUM(CASE WHEN payment_stressed_flag        THEN 1 ELSE 0 END)        AS n_payment_stressed,
@@ -139,7 +146,6 @@ cell_customer_metrics AS (
     SUM(CASE WHEN high_user_flag               THEN 1 ELSE 0 END)        AS n_high_usage,
     SUM(digital_adoption_score)                                          AS sum_digital_adoption,
     SUM(recent_outage_minutes_90d)                                       AS sum_outage_minutes_90d,
-    SUM(recent_complaint_count_90d)                                      AS sum_complaints_90d,
     AVG(p_complaint_30d)                                                  AS avg_p_complaint_30d,
     SUM(CASE WHEN risk_tier IN ('high', 'elevated') THEN 1 ELSE 0 END)    AS n_risk_elevated_plus,
     SUM(CASE WHEN risk_tier = 'high' THEN 1 ELSE 0 END)                   AS n_risk_high
@@ -174,6 +180,23 @@ cell_enrollment AS (
   JOIN customers_in_view civ ON civ.customer_id = fpe.customer_id
   WHERE fpe.enrollment_status IN ('active', 'completed')
   GROUP BY civ.h3_index_long
+),
+
+cell_customer_complaints AS (
+  -- Customer-grain complaint count: every in-window complaint filed by a cell
+  -- customer, each customer counted once per cell even when they hold several
+  -- premises in it. Counted from the fact (theme-aware), the same rows the
+  -- drill-in lists show, rather than summing dim_customer's per-row count.
+  SELECT
+    cu.h3_index_long,
+    COUNT(fc.complaint_id) AS n_complaints_customer
+  FROM (SELECT DISTINCT h3_index_long, customer_id FROM customers_in_view) cu
+  CROSS JOIN {{catalog}}.{{schema}}.curated_demo_config cfg
+  JOIN {{catalog}}.{{schema}}.fact_customer_complaints fc
+    ON  fc.customer_id   = cu.customer_id
+    AND fc.complaint_date BETWEEN DATE_SUB(cfg.as_of_date, cfg.complaint_window_days) AND cfg.as_of_date
+    AND (:complaint_theme = '' OR fc.sub_category = :complaint_theme)
+  GROUP BY cu.h3_index_long
 ),
 
 cell_premise_complaints AS (
@@ -251,11 +274,11 @@ SELECT
   END                                                                        AS avg_outage_min_per_customer_90d,
   CASE WHEN :grain = 'premise'
     THEN COALESCE(pc.n_complaints_pinned, 0)
-    ELSE m.sum_complaints_90d
+    ELSE COALESCE(ccx.n_complaints_customer, 0)
   END                                                                        AS sum_complaints_90d,
   CASE WHEN :grain = 'premise'
     THEN ROUND(1000.0 * COALESCE(pc.n_complaints_pinned, 0) / m.n_customers, 1)
-    ELSE ROUND(1000.0 * m.sum_complaints_90d / m.n_customers, 1)
+    ELSE ROUND(1000.0 * COALESCE(ccx.n_complaints_customer, 0) / m.n_distinct_customers, 1)
   END                                                                        AS complaints_per_1k_90d,
   CASE WHEN :grain = 'premise'
     THEN COALESCE(uc.n_complaints_unmapped, 0)
@@ -272,6 +295,7 @@ SELECT
 FROM cell_customer_metrics m
 LEFT JOIN cell_themes                t   USING (h3_index_long)
 LEFT JOIN cell_enrollment            e   USING (h3_index_long)
+LEFT JOIN cell_customer_complaints   ccx USING (h3_index_long)
 LEFT JOIN cell_premise_complaints    pc  USING (h3_index_long)
 LEFT JOIN cell_unmapped_complaints   uc  USING (h3_index_long)
 LEFT JOIN cell_premise_outages       po  USING (h3_index_long)

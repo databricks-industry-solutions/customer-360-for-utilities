@@ -88,11 +88,11 @@ print(f"Experiment: {experiment_name}")
 # COMMAND ----------
 
 import pandas as pd
+from pyspark.sql import functions as F
 
 # feature_spec's SPLIT_DATE is a fallback default only — override it here so
 # the train/test boundary tracks as_of_date (trailing 6 months held out)
-# instead of going stale once the display window shifts (see databricks.yml
-# as_of_date / history_months).
+# so it tracks the bundle's as_of_date and history_months variables.
 SPLIT_DATE = (pd.Timestamp(as_of_date) - pd.DateOffset(months=6)).strftime("%Y-%m-%d")
 
 # Pull only the columns the model consumes (features + labels + the split key
@@ -105,13 +105,27 @@ _needed_cols = (
     + LABEL_COLUMNS
     + ["bill_period_end", "customer_id"]
 )
+# Train on at most TRAIN_MAX_CUSTOMERS customers (all of their cycles), a
+# stable hash sample. A demo trades a little accuracy for speed: the full
+# table is every customer x every cycle (~13M rows at 500k premises), which
+# made this the slowest ML step and the driver's biggest frame. Scoring still
+# covers every customer.
+TRAIN_MAX_CUSTOMERS = 60_000
+_source = spark.table(f"{catalog}.{schema}.ml_complaint_risk_features")
+# Approximate is enough for a sampling rate, and avoids an exact distinct
+# over every customer-cycle.
+_n_customers = _source.select(F.approx_count_distinct("customer_id")).first()[0]
+_keep_per_million = min(1_000_000, int(1_000_000 * TRAIN_MAX_CUSTOMERS / max(_n_customers, 1)))
+# The one sample: the model trains on it and the snapshot below records it.
+_sampled = _source.where(f"pmod(xxhash64(customer_id), 1000000) < {_keep_per_million}")
 features_df = (
-    spark.table(f"{catalog}.{schema}.ml_complaint_risk_features")
+    _sampled
     .select(*_needed_cols)
     .toPandas()
 )
 features_df["bill_period_end"] = pd.to_datetime(features_df["bill_period_end"])
-print(f"Total customer-cycles: {len(features_df)}")
+print(f"Customers: {_n_customers}, training on {features_df['customer_id'].nunique()}")
+print(f"Customer-cycles in the sample: {len(features_df)}")
 for head, label_col in HEADS.items():
     print(f"  {head:8s} positive rate: {features_df[label_col].mean():.2%}")
 
@@ -129,8 +143,8 @@ encoded.columns = [_safe_feature_name(c) for c in encoded.columns]
 FEATURE_COLUMNS = list(encoded.columns)
 print(f"Feature columns after encoding: {len(FEATURE_COLUMNS)}")
 
-# Persist the exact training snapshot (features + labels + split) for SQL.
-# Written Spark-natively straight from the source feature table: a
+# Persist the exact training snapshot (the sampled customers' features +
+# labels + split) for SQL. Written Spark-natively from the source feature table: a
 # createDataFrame(pandas) round-trip serializes the whole frame into one
 # broadcast RPC and blows spark.rpc.message.maxSize (256MB) at full scale.
 # The split column reuses the SAME SPLIT_DATE as train_mask above (not
@@ -139,11 +153,9 @@ print(f"Feature columns after encoding: {len(FEATURE_COLUMNS)}")
 # today bill_period_end is DATE (midnight), but a timestamp compare stays
 # faithful even if it ever gains a time-of-day, so the persisted split can't
 # drift from what the model actually trained on. NULL -> "test" in both engines.
-from pyspark.sql import functions as F
-
 snapshot_table = f"{catalog}.{schema}.ml_complaint_training_data"
 (
-    spark.table(f"{catalog}.{schema}.ml_complaint_risk_features")
+    _sampled
     .withColumn(
         "split",
         F.when(
@@ -206,7 +218,7 @@ print(
 # The histogram cut points depend only on the feature matrix, which is identical
 # across all five heads — only the label changes. Building the QuantileDMatrix
 # once and reusing it (swapping the label per head via set_label) computes the
-# ~4M-row sketch a single time instead of 5×. X_val is quantized against the
+# quantile sketch once instead of once per head. X_val is quantized against the
 # SAME cuts (ref=dtrain); X_test is a plain DMatrix used for inference only.
 dtrain = xgb.QuantileDMatrix(X_fit, feature_names=FEATURE_COLUMNS)
 dval = xgb.QuantileDMatrix(X_val, feature_names=FEATURE_COLUMNS, ref=dtrain)
@@ -236,8 +248,10 @@ best_iterations: dict[str, int] = {}
 head_metrics: dict[str, float] = {}
 
 # Cap on boosting rounds; early stopping usually lands well short of this.
-NUM_BOOST_ROUND = 400
-EARLY_STOPPING_ROUNDS = 40
+# A larger learning rate (below) with fewer rounds: faster, slightly less
+# accurate.
+NUM_BOOST_ROUND = 200
+EARLY_STOPPING_ROUNDS = 20
 # Minimum positives the val slice needs before its aucpr is a trustworthy
 # early-stopping signal. Below this (a rare head at small iteration sample
 # sizes), fall back to a fixed full-length fit so the head is never crippled.
@@ -245,6 +259,8 @@ MIN_VAL_POSITIVES = 5
 
 with mlflow.start_run(run_name="xgboost_complaint_predictor") as run:
     mlflow.log_param("split_date", SPLIT_DATE)
+    mlflow.log_param("train_max_customers", TRAIN_MAX_CUSTOMERS)
+    mlflow.log_param("n_customers_sampled", int(features_df["customer_id"].nunique()))
     mlflow.log_param("n_train_rows", int(train_mask.sum()))
     mlflow.log_param("n_fit_rows", int(len(X_fit)))
     mlflow.log_param("n_val_rows", int(len(X_val)))
@@ -270,7 +286,7 @@ with mlflow.start_run(run_name="xgboost_complaint_predictor") as run:
         imbalance_ratio = (len(y_fit) - y_fit.sum()) / max(y_fit.sum(), 1)
         params = {
             "objective": "binary:logistic",
-            "learning_rate": 0.05,
+            "learning_rate": 0.1,
             "max_depth": 5,
             "min_child_weight": 3,
             "subsample": 0.85,

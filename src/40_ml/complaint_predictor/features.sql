@@ -22,7 +22,7 @@ CREATE OR REFRESH MATERIALIZED VIEW ml_complaint_risk_features (
   CONSTRAINT non_null_customer_id EXPECT (customer_id IS NOT NULL),
   CONSTRAINT non_null_period_end  EXPECT (bill_period_end IS NOT NULL)
 )
-COMMENT 'Customer x billing-cycle features for 30-day complaint-risk prediction. Recomputed from curated billing/outage/payment/contact facts as-of each bill_period_end. Labels (label_any + per-category) joined from complaints in the following 30 days, for training/validation only — inference does not use them. PK: (customer_id, bill_period_end).'
+COMMENT 'One row per customer and billing cycle: features as of the cycle end for predicting a complaint in the next 30 days. The label_* columns are for training only.'
 AS
 
 WITH bills AS (
@@ -185,8 +185,10 @@ WITH bills AS (
 )
 
 , account AS (
-  -- Exactly one standard / corporate-parent account per current customer
-  -- (same selection the generator uses for channel preference).
+  -- One standard / corporate-parent account per customer, newest-opened when
+  -- there are two (relocation, second home), the same pick the generators use.
+  -- Without it those customers' feature rows duplicated (customer_id,
+  -- bill_period_end).
   SELECT
     customer_id,
     preferred_channel,
@@ -195,6 +197,9 @@ WITH bills AS (
     account_tenure_years
   FROM ${curated_schema}.dim_account
   WHERE account_group IN ('standard', 'corporate_parent')
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY customer_id ORDER BY account_opened_date DESC, account_id
+  ) = 1
 )
 
 , labels AS (

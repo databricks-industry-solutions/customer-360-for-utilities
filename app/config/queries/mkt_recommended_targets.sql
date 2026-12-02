@@ -18,17 +18,6 @@ enrolled AS (
   WHERE program_id = :program_id
 ),
 
--- One row per premise for address display. A large sub-metered commercial
--- premise has 2-5 dim_service_point rows sharing the
--- same address, so a naive join would duplicate that account's row in the
--- target list — any one sibling is a fine representative since the address
--- fields are identical across siblings.
-primary_sp AS (
-  SELECT *
-  FROM {{catalog}}.{{schema}}.dim_service_point
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY premise_id ORDER BY service_point_id) = 1
-),
-
 candidates AS (
   SELECT
     a.account_number,
@@ -50,7 +39,8 @@ candidates AS (
   JOIN {{catalog}}.{{schema}}.dim_account a       ON a.account_id = b.account_id
   JOIN {{catalog}}.{{schema}}.dim_customer c      ON c.customer_id = b.customer_id
   JOIN {{catalog}}.{{schema}}.dim_premise p       ON p.premise_id = b.premise_id
-  JOIN primary_sp sp                              ON sp.premise_id = b.premise_id
+  -- One service point per premise (a sub-metered premise has 2-5 sharing its address).
+  JOIN {{catalog}}.{{schema}}.dim_service_point sp ON sp.premise_id = b.premise_id AND sp.is_primary_service_point
   CROSS JOIN program pr
   LEFT JOIN enrolled e ON e.customer_id = c.customer_id
   WHERE b.is_current

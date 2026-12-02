@@ -9,15 +9,24 @@ command:
     for f in config/queries/*.sql; do
       sed -i "s#{{catalog}}#${DATABRICKS_CATALOG}#g; s#{{schema}}#${DATABRICKS_SCHEMA}#g" "$f"
     done
+    # obo mode: AppKit runs `<key>.obo.sql` as the viewer and `<key>.sql` as
+    # the app SP (same route, same key), so rename every query file.
+    if [ "$(printf %s "${DATABRICKS_AUTH_MODE:-}" | tr "[:upper:]" "[:lower:]")" = "obo" ]; then
+      for f in config/queries/*.sql; do
+        case "$f" in *.obo.sql) ;; *) mv "$f" "${f%.sql}.obo.sql" ;; esac
+      done
+    fi
     exec node build/server.mjs
 env:
   - name: NODE_ENV
     value: production
   - name: DATABRICKS_WAREHOUSE_ID
     valueFrom: sql-warehouse
+  - name: LAKEBASE_ENDPOINT
+    valueFrom: postgres
   # Per-environment values. These MUST be correct here: the DAB app resource's
   # `config:` env override (resources/app.yml) is deprecated and current CLI
-  # versions (>= v1.x) no longer apply it at deploy — the app runs with exactly
+  # versions (>= v1.x) ignore it at deploy — the app runs with exactly
   # what this file says. The values below are the default (current-workspace)
   # deploy; scripts/stage-deploy.sh overrides any of them from the matching env
   # var (DATABRICKS_CATALOG / DATABRICKS_SCHEMA / DATABRICKS_GENIE_SPACE_ID /
@@ -31,9 +40,21 @@ env:
   - name: DATABRICKS_GENIE_SPACE_ID
     value: REPLACE_WITH_YOUR_GENIE_SPACE_ID
   # sp | obo. Drives the app's read identity: in obo mode
-  # dbx.ts (custom plugins) and the useC360Query wrapper (analytics reads) both
-  # run AS THE VIEWER via the forwarded user token; in sp mode everything runs as
-  # the app service principal (today's default). stage-deploy.sh sets this per
+  # dbx.ts (custom plugins) and analytics reads (query files renamed to
+  # .obo.sql by the command above) both run AS THE VIEWER via the forwarded user
+  # token; in sp mode everything runs as the app service principal. stage-deploy.sh sets this per
   # target; the server exposes it to the browser via GET /api/config/client.
   - name: DATABRICKS_AUTH_MODE
     value: sp
+  # Postgres schema holding the synced serving tables (= <schema>_serving).
+  # stage-deploy.sh derives it from DATABRICKS_SCHEMA unless set explicitly.
+  - name: LAKEBASE_SERVING_SCHEMA
+    value: customer_360_serving
+  # UC schema holding the Submit Feedback volume + table (= <schema>_feedback).
+  # stage-deploy.sh derives it from
+  # DATABRICKS_SCHEMA unless set explicitly.
+  - name: FEEDBACK_SCHEMA
+    value: customer_360_feedback
+  # Git SHA of the build, stamped by stage-deploy.sh; stored with each feedback.
+  - name: APP_VERSION
+    value: unknown

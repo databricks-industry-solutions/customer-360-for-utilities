@@ -19,7 +19,7 @@ CREATE OR REFRESH MATERIALIZED VIEW account_current_premise (
   CONSTRAINT fk_acp_account FOREIGN KEY (account_id) REFERENCES dim_account (account_id)  NOT ENFORCED RELY,
   CONSTRAINT fk_acp_premise FOREIGN KEY (premise_id) REFERENCES dim_premise  (premise_id) NOT ENFORCED RELY
 )
-COMMENT 'Current-premise seam — one row per account that has an active premise assignment today (bridge_account_premise WHERE is_current). No row for accounts with no current link (e.g. corporate_parent accounts), so a LEFT JOIN degrades to NULL. account_number carried so consumers need only one LEFT JOIN to reach the premise. FK: account_id -> dim_account; premise_id -> dim_premise.'
+COMMENT 'One row per account with a premise today. Accounts with no current premise, such as a chain''s consolidated bill, have no row.'
 AS
 SELECT
   a.account_id,

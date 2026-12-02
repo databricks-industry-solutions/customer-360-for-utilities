@@ -7,8 +7,8 @@ so it sees the real resolved values the deploy would use — including the
 `app_user_api_scopes` *list*, which cannot be threaded into the
 contract_assertions notebook (DAB will not serialize a complex variable into a
 string base_parameter). The notebook covers the scalar-only invariants (#2, #4)
-as an always-run pipeline gate; this script is the complete four-invariant gate —
-run it before deploying a release.
+as an always-run pipeline gate; this script is the complete gate — run it before
+deploying a release.
 
 Invariants:
   #1  app_auth_mode == "obo"  iff  app_user_api_scopes is non-empty
@@ -16,13 +16,23 @@ Invariants:
   #3  sp mode                 =>  app_user_api_scopes is empty
   #4  target "internal"       =>  app_auth_mode == "obo"
   #5  apply_data_asset_tags == "true"  iff  data_asset_tags is non-empty
+      (and iff lakebase_custom_tags is non-empty)
+  #6  every target other than "internal"  =>  app_auth_mode == "sp"
+  #7  the rendered app permissions are only CAN_VIEW/CAN_USE grants to the
+      app_access_permissions groups (plus the deployer's own CAN_MANAGE), and none
+      is `users` / `account users` unless app_access_allow_all_users == "true" —
+      which must be "false" on "external"
 
 It also cross-checks that the app resource's rendered `user_api_scopes` equals
 the `app_user_api_scopes` variable value (guards a future mis-wire of the field).
 
+app_access_permissions has no default (fail closed), so rendering a committed
+target needs the deployer's .databricks/bundle/<target>/variable-overrides.json;
+without it the target is reported as "#7 not set", not a crash.
+
 Usage:
-  python3 app/scripts/check-release-config.py                 # checks external + internal + dev
-  python3 app/scripts/check-release-config.py external internal dev
+  python3 app/scripts/check-release-config.py                 # external internal dev prod
+  python3 app/scripts/check-release-config.py <local-target>  # local-only targets too
   DATABRICKS_PROFILE=myprofile python3 app/scripts/check-release-config.py internal
 """
 import json
@@ -30,19 +40,25 @@ import os
 import subprocess
 import sys
 
-DEFAULT_TARGETS = ["external", "internal", "dev"]
+DEFAULT_TARGETS = ["external", "internal", "dev", "prod"]
+
+ALL_USERS_GROUPS = {"users", "account users"}
+APP_ACCESS_LEVELS = {"CAN_VIEW", "CAN_USE"}
+
+
+class RenderError(Exception):
+    pass
 
 
 def render(target: str, profile: str) -> dict:
-    """Return the rendered bundle JSON for a target, or exit on failure."""
+    """Return the rendered bundle JSON for a target, or raise RenderError."""
     proc = subprocess.run(
         ["databricks", "bundle", "validate", "-t", target, "--profile", profile, "-o", "json"],
         capture_output=True,
         text=True,
     )
     if proc.returncode != 0:
-        sys.stderr.write(f"bundle validate -t {target} failed:\n{proc.stderr}\n")
-        sys.exit(2)
+        raise RenderError(proc.stderr.strip())
     return json.loads(proc.stdout)
 
 
@@ -52,7 +68,15 @@ def var(d: dict, name: str):
 
 def check_target(target: str, profile: str) -> list:
     """Return a list of failure strings (empty = all invariants hold)."""
-    d = render(target, profile)
+    try:
+        d = render(target, profile)
+    except RenderError as e:
+        if "no value assigned to required variable app_access_permissions" in str(e):
+            return [
+                "#7 not set — supply app_access_permissions in "
+                f".databricks/bundle/{target}/variable-overrides.json (see RELEASING.md)"
+            ]
+        return [f"bundle validate -t {target} failed:\n{e}"]
     mode = (var(d, "app_auth_mode") or "").strip().lower()
     scopes = var(d, "app_user_api_scopes") or []
     grantee = (var(d, "viewer_grantee") or "").strip()
@@ -89,12 +113,66 @@ def check_target(target: str, profile: str) -> list:
             f"#5 apply_data_asset_tags={apply_tags!r} disagrees with "
             f"data_asset_tags={data_tags!r} (true iff non-empty)"
         )
+    # #5 (Lakebase) — the project's custom_tags list is a third encoding of the
+    # same intent (the postgres project takes [{key, value}], not a map).
+    lb_tags = var(d, "lakebase_custom_tags") or []
+    if (apply_tags == "true") != (len(lb_tags) > 0):
+        fails.append(
+            f"#5 apply_data_asset_tags={apply_tags!r} disagrees with "
+            f"lakebase_custom_tags={lb_tags!r} (true iff non-empty)"
+        )
+    # #6 — outside internal, the app reads everything as its SP.
+    if target != "internal" and mode != "sp":
+        fails.append(f"#6 target {target!r} must be sp (got {mode!r}); only 'internal' is obo")
+    # #7 — app access = PII clearance.
+    fails.extend(check_app_access(target, d))
     # cross-check the field is actually wired to the variable.
     if rendered_app_scopes is not None and list(rendered_app_scopes) != list(scopes):
         fails.append(
             f"app.user_api_scopes ({rendered_app_scopes!r}) != var app_user_api_scopes ({scopes!r})"
         )
 
+    return fails
+
+
+def check_app_access(target: str, d: dict) -> list:
+    fails = []
+    allow_all = (var(d, "app_access_allow_all_users") or "").strip().lower()
+    def norm(name) -> str:
+        return (name or "").strip().lower()
+
+    raw = var(d, "app_access_permissions") or []
+    if not isinstance(raw, list):
+        return [f"#7 app_access_permissions must be a list of {{level, group_name}} (got {raw!r})"]
+    entries = [e for e in raw if isinstance(e, dict)]
+    fails.extend(
+        f"#7 app_access_permissions entry must be {{level, group_name}} (got {e!r})"
+        for e in raw if not isinstance(e, dict)
+    )
+    groups = {norm(e.get("group_name")) for e in entries if norm(e.get("group_name"))}
+    for e in entries:
+        if not norm(e.get("group_name")):
+            fails.append(f"#7 app_access_permissions must list groups only (got {e!r})")
+    if not groups:
+        fails.append("#7 app_access_permissions lists no groups")
+    if target == "external" and allow_all != "false":
+        fails.append(f"#7 'external' must keep app_access_allow_all_users='false' (got {allow_all!r})")
+    if groups & ALL_USERS_GROUPS and allow_all != "true":
+        fails.append(
+            f"#7 app_access_permissions grants {sorted(groups & ALL_USERS_GROUPS)} "
+            "without app_access_allow_all_users='true'"
+        )
+    app_perms = (
+        d.get("resources", {}).get("apps", {}).get("customer_360", {}).get("permissions") or []
+    )
+    deployer = (d.get("workspace", {}).get("current_user", {}) or {}).get("userName")
+    for e in app_perms:
+        level = e.get("level")
+        principal = e.get("group_name") or e.get("user_name") or e.get("service_principal_name")
+        if level == "CAN_MANAGE" and deployer and principal == deployer and not e.get("group_name"):
+            continue  # DAB adds the deploying identity's own CAN_MANAGE (user or SP)
+        if level not in APP_ACCESS_LEVELS or norm(e.get("group_name")) not in groups:
+            fails.append(f"#7 unexpected app grant {level} → {principal!r}")
     return fails
 
 

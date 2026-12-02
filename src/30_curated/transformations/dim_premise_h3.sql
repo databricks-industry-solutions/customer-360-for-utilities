@@ -1,6 +1,5 @@
 -- Premise H3 index dimension. One row per premise with H3 cell
 -- indices at multiple resolutions, plus lat/lon for the map.
--- ~51,580 rows.
 --
 -- Resolutions chosen for the demo-territory zoom range:
 --   res 5: ~252 km^2  — county-level
@@ -26,7 +25,7 @@ CREATE OR REFRESH MATERIALIZED VIEW dim_premise_h3 (
   h3_res9        BIGINT,
   _ingested_at   TIMESTAMP
 )
-COMMENT 'H3 cell indices per premise at resolutions 5-9 (BIGINT h3 long form). premise_id is the durable BIGINT key (matches dim_premise); premise_number is the FEMA UUID. Joined to dim_premise / dim_account for the Executive map view.'
+COMMENT 'One row per premise, with its location and H3 map cells at resolutions 5–9.'
 AS
 
 SELECT
