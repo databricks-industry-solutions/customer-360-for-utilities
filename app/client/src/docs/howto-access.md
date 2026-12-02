@@ -44,7 +44,13 @@ The service principal inherits nothing from the person who deployed it:
 ### `obo` mode
 
 In `obo` mode the app reads as the signed-in person instead. They need
-`SELECT` on the schema, CAN USE on [the warehouse](ws:warehouse) and CAN RUN
-on [the Genie space](ws:genie). Set `viewer_grantee` on the target to their
-group, so the Genie space job grants CAN RUN to it. Grant the schema with
+`SELECT` on the schema's data objects, CAN USE on [the warehouse](ws:warehouse)
+and CAN RUN on [the Genie space](ws:genie). Set `viewer_grantee` on the target
+to their group, so the Genie space job grants CAN RUN to it. Grant the data with
 `AUTH_MODE=obo GRANTEE='<group>' bash app/scripts/grant-permissions.sh`.
+
+Everything lives in one schema, including Submit Feedback, so obo mode grants
+`SELECT` per object (every table and view except the `app_*` ones), never on
+the whole schema. Re-run the script after a refresh adds a table.
+`app_feedback` also carries a row filter that only returns rows to the app's
+service principal, the deployer and the target's `feedback_reviewers_group`.

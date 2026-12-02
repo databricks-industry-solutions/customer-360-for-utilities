@@ -1,4 +1,4 @@
--- Contract: serving_map_premise_v1
+-- Contract: serving_map_premise_v1_src
 -- Key: premise_id (BIGINT). Grain: one row per occupied premise (a current
 -- billing link, bridge_account_premise.is_current, with a location and a
 -- known customer) and its current customer: the population exec_map_cells
@@ -28,7 +28,7 @@
 -- Customer-level fields repeat on every premise of a multi-site customer; the
 -- browser counts such a customer once per cell where today's SQL does.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_map_premise_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_map_premise_v1_src
 COMMENT 'One row per occupied premise with its current customer''s map attributes, synced to Lakebase for the browser map.'
 AS
 WITH cfg AS (

@@ -1,4 +1,4 @@
--- Contract: serving_bills_v1
+-- Contract: serving_bills_v1_src
 -- Key: bill_id (STRING; one id per billing line — account, service point,
 -- service agreement, month). Grain: one row per billing line, with its
 -- payment and the peer benchmark for its month.
@@ -18,7 +18,7 @@
 --     peer_p75_kwh, source_version, built_at
 --   sensitive: account_number, premise_number, service_point_number
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_bills_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_bills_v1_src
 COMMENT 'One row per billing line (account, service point, service agreement, month), with its payment and peer benchmark, synced to Lakebase.'
 AS
 SELECT

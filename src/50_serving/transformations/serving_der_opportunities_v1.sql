@@ -1,4 +1,4 @@
--- Contract: serving_der_opportunities_v1
+-- Contract: serving_der_opportunities_v1_src
 -- Key: der_opportunity_key (STRING, a hash of account and device). Grain: one
 -- row per account × distinct device detected at its current premise, with the
 -- best (highest-rebate) active program for that device type the customer
@@ -12,7 +12,7 @@
 -- program_id, program_name, program_type, rebate_amount_usd,
 -- avg_annual_kwh_saved, source_version, built_at.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_der_opportunities_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_der_opportunities_v1_src
 COMMENT 'One row per account and detected DER device, with the best program it is not enrolled in, synced to Lakebase.'
 AS
 WITH acct AS (

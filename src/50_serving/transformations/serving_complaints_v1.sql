@@ -1,4 +1,4 @@
--- Contract: serving_complaints_v1
+-- Contract: serving_complaints_v1_src
 -- Key: complaint_id (STRING). Grain: one row per complaint. premise_number is
 -- null when the complaint couldn't be attributed to a premise (premise views
 -- exclude those; customer views include them).
@@ -17,7 +17,7 @@
 --   sensitive: premise_number, filer_account_number, filer_customer_number,
 --     verbatim_text
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_complaints_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_complaints_v1_src
 COMMENT 'One row per customer complaint, with the filer and its premise when attributed, synced to Lakebase.'
 AS
 SELECT

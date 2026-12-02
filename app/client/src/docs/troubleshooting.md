@@ -1,8 +1,10 @@
 ## When something's wrong
 
-### No data, or "INSUFFICIENT_PERMISSIONS … USE SCHEMA"
+### No data, or "You don't have access to the data behind this view"
 
-The app's service principal can't read [the schema](ws:schema). Run
+The app shows only that message; the app's logs have the details
+(`INSUFFICIENT_PERMISSIONS … USE SCHEMA`). The app's service principal
+can't read [the schema](ws:schema). Run
 `app/scripts/grant-permissions.sh` with the target's `CATALOG`, `SCHEMA` and
 `WAREHOUSE_ID`. The grants take effect at once; no redeploy is needed. A
 new app, or one that has been renamed, has a new service principal and
@@ -16,9 +18,9 @@ back to the defaults in `app/app.yaml`. Export `DATABRICKS_CATALOG`,
 for the target, run `npm run build` again, and check `app/deploy/app.yaml`
 before deploying.
 
-### Ask the Map returns 403
+### Ask the Map says you don't have access
 
-The service principal lacks CAN RUN on [the Genie space](ws:genie). Run
+The app's logs show a 403 from Genie: the service principal lacks CAN RUN on [the Genie space](ws:genie). Run
 [the Genie space job](ws:job/app_genie_space), which grants it. A grant
 made to an earlier app name doesn't carry over to a renamed app.
 
@@ -65,4 +67,4 @@ again.
 ### Something else
 
 Use **Feedback** in the top bar. It saves your note, a screenshot and
-the app version to [the feedback schema](ws:schema/feedback).
+the app version to [`app_feedback`](ws:table/app_feedback).

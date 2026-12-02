@@ -128,6 +128,7 @@ resources:
         dsm_programs_schema: ${var.catalog}.${var.schema}
         assistance_schema: ${var.catalog}.${var.schema}
         tiger_counties_schema: ${var.catalog}.${var.schema}
+        llm_endpoint: ${var.llm_endpoint}
         llm_text: ${var.llm_text}
         as_of_date: ${var.as_of_date}
         history_months: ${var.history_months}

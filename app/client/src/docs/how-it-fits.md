@@ -32,8 +32,9 @@ Every step is listed, with links, under
   `app_state` schema in Lakebase. The app creates and migrates it at startup.
 - **The current focus cohort:** `app_focus_set` in the main schema, so Genie
   can read it when you ask about "these customers".
-- **Submitted feedback:** a table and screenshot volume in
-  [the feedback schema](ws:schema/feedback).
+- **Submitted feedback:** [`app_feedback`](ws:table/app_feedback) and its
+  screenshot volume in the main schema. A row filter shows its rows only to
+  the app, the deployer and the target's `feedback_reviewers_group`.
 
 ### Dates
 

@@ -136,6 +136,11 @@ For the jobs, pipelines, MLflow experiment and Lakebase project to be linked,
 build after a deploy with the target and profile you deploy with:
 `BUNDLE_TARGET=<target> BUNDLE_PROFILE=<profile> npm run build`.
 
+**Unity Gateway is required.** Every LLM call (the synthetic complaint,
+social and survey text, and survey themes) uses `ai_query` on a Unity Gateway
+model service, `system.ai.meta-llama-3-1-8b-instruct` by default
+(`llm_endpoint`). Set `llm_text: "off"` to build without LLM calls.
+
 **Lakebase is required.** Drawers and search read from Lakebase Postgres
 (Autoscaling, AWS or Azure), which the bundle creates per target (project
 `lakebase_project_id`). The workspace must have Lakebase Autoscaling enabled;
@@ -152,6 +157,28 @@ access. Set this up before the first refresh, so the service principal
 creates the sync pipeline. Changing an existing pipeline's owner needs a
 metastore admin; otherwise, recreate the synced tables as the service
 principal.
+
+**One schema.** Everything lands in the target's schema, including the
+Lakebase synced tables (`serving_*_v1`, copied from the `serving_*_v1_src`
+views) and Submit Feedback (`app_feedback`, whose row filter shows rows only to
+the app's service principal, the deployer and the optional
+`feedback_reviewers_group`).
+
+**Upgrading a v1.2.0 deployment.** v1.2.0 used two more schemas,
+`<schema>_serving` and `<schema>_feedback`. Before deploying this version,
+detach them from the bundle from your v1.2.0 checkout, so the deploy leaves
+them and their data alone:
+
+```bash
+databricks bundle deployment unbind serving_schema -t <target>
+databricks bundle deployment unbind feedback_schema -t <target>
+```
+
+Then build and deploy as above, and run `lakebase_refresh`. It builds the
+`_src` views, drops the v1.2.0 views whose names the synced tables now take,
+and syncs the tables into the main schema. Run `app_feedback_setup` and
+`grant-permissions.sh`, and restart the app. Once the app works, copy any
+feedback you want to keep and delete the two old schemas.
 
 ## Architecture (at a glance)
 

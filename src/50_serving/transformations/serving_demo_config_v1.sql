@@ -1,4 +1,4 @@
--- Contract: serving_demo_config_v1
+-- Contract: serving_demo_config_v1_src
 -- Key: config_key (STRING, always 'current').
 -- Grain: one row — curated_demo_config's single row (the dataset's "now" and
 -- its display windows).
@@ -10,7 +10,7 @@
 --
 -- Carries all three display windows, so a later reader doesn't need a v2.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_demo_config_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_demo_config_v1_src
 COMMENT 'One row: the dataset''s as-of date and display windows, synced to Lakebase.'
 AS
 SELECT

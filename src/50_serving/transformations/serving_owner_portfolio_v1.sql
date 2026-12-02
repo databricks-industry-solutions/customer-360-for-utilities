@@ -1,4 +1,4 @@
--- Contract: serving_owner_portfolio_v1
+-- Contract: serving_owner_portfolio_v1_src
 -- Key: owner_premise_key (STRING = owner_number|premise_number).
 -- Grain: one row per premise a party currently owns that has a service point
 -- and a location.
@@ -16,7 +16,7 @@
 --     service_state, latitude, longitude, tenant_account_number,
 --     tenant_customer_number
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_owner_portfolio_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_owner_portfolio_v1_src
 COMMENT 'One row per premise a property owner currently holds, with its current tenant, synced to Lakebase.'
 AS
 WITH portfolio AS (

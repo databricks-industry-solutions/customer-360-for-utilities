@@ -1,4 +1,4 @@
--- Contract: serving_profile_changes_v1
+-- Contract: serving_profile_changes_v1_src
 -- Key: profile_change_key (STRING, a hash of the row). Grain: one row per
 -- tracked profile change — a customer's critical-care registration/removal,
 -- or an account status change — derived from consecutive SCD2 versions.
@@ -10,7 +10,7 @@
 -- account_number (sensitive) — profile_change_key, effective_from, entity,
 -- change_label, source_version, built_at.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_profile_changes_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_profile_changes_v1_src
 COMMENT 'One row per critical-care or account-status change in a customer profile history, synced to Lakebase.'
 AS
 WITH cust_versions AS (

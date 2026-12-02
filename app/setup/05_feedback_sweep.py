@@ -20,13 +20,14 @@
 # COMMAND ----------
 
 dbutils.widgets.text("catalog", "main")
-dbutils.widgets.text("feedback_schema", "customer_360_feedback")
+dbutils.widgets.text("feedback_schema", "customer_360")
 dbutils.widgets.text("retention_days", "90")
 dbutils.widgets.text("delete_feedback_ids", "")
 # Orphans younger than this are left alone: their insert may still be in
 # flight or about to be retried. Lower it only for a drill.
 dbutils.widgets.text("orphan_min_age_hours", "24")
 
+import posixpath
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -56,12 +57,35 @@ for x in delete_ids:
 fq = f"{catalog}.{schema}.app_feedback"
 volume_root = f"/Volumes/{catalog}/{schema}/app_feedback"
 
+# The row filter (04_feedback_setup.py) shows rows only to the app's service
+# principal, whoever ran the setup and the reviewers group. Anyone else reads an empty table, and
+# the orphan pass below would then delete every screenshot: stop instead.
+_reader_fn = f"{catalog}.{schema}.app_feedback_reader"
+try:
+    _can_read = spark.sql(f"SELECT {_reader_fn}() AS ok").first().ok
+except Exception as e:
+    # Only a table set up before the row filter has no reader function.
+    if "UNRESOLVED_ROUTINE" not in str(e) and "ROUTINE_NOT_FOUND" not in str(e):
+        raise
+    _can_read = True
+if not _can_read:
+    raise PermissionError(
+        f"{spark.sql('SELECT current_user() AS u').first().u} is not a reader of {fq}'s row filter: "
+        "run this job as the app_feedback_setup deployer (or re-run that setup as this user).")
+
 # COMMAND ----------
 
 
 def _delete_file(path: str) -> None:
+    # Only ever delete inside this schema's feedback volume: the path comes from
+    # a table row, so never trust it to point anywhere else. A path outside it
+    # is skipped (its row is still deleted), so one bad row can't stop the sweep.
+    norm = posixpath.normpath((path or "").removeprefix("dbfs:"))
+    if not norm.lower().startswith(volume_root.lower() + "/"):
+        print(f"WARNING: not deleting {path!r}: outside {volume_root}")
+        return
     try:
-        dbutils.fs.rm(path)
+        dbutils.fs.rm(norm)
     except Exception as e:  # already gone
         if "FileNotFound" not in str(e) and "does not exist" not in str(e):
             raise

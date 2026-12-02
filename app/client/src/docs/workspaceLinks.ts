@@ -84,7 +84,7 @@ export const TIERS: { prefix: string; label: string; blurb: string }[] = [
   { prefix: "metric_", label: "Metric views", blurb: "Governed metric definitions used by the app, Genie and dashboards." },
   { prefix: "ml_", label: "ML outputs", blurb: "Model features and scored predictions, written back as tables." },
   { prefix: "serving_", label: "Serving", blurb: "Versioned shapes (_v1) built for the app and synced to Lakebase Postgres." },
-  { prefix: "app_", label: "App state", blurb: "The one table the app writes in this schema: the focus-set cohort Genie reads." },
+  { prefix: "app_", label: "App state", blurb: "The tables the app writes in this schema: the focus-set cohort Genie reads, and Submit Feedback (row-filtered to the app, its deployer and the feedback reviewers)." },
   { prefix: "event_log_", label: "Pipeline event logs", blurb: "One per pipeline: every update, flow and data-quality result. Query these when a run misbehaves." },
 ];
 

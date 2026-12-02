@@ -1,4 +1,4 @@
--- Contract: serving_account_profile_v1
+-- Contract: serving_account_profile_v1_src
 -- Key: account_number (STRING). Grain: one row per account, with its
 -- customer_number (how the customer drawer resolves an account to the
 -- customer-scoped panels). has_header marks the accounts
@@ -34,7 +34,7 @@
 -- Computed for every account at once; a pick of one row among several uses a
 -- stable tie-break.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_account_profile_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_account_profile_v1_src
 COMMENT 'One row per account, with its customer and the customer drawer header, synced to Lakebase.'
 AS
 WITH acct AS (

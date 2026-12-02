@@ -44,7 +44,8 @@ async function mintSPToken(host: string, clientId: string, clientSecret: string)
           return cachedToken.value;
         }
       } else {
-        console.warn(`[dbx] SP token mint failed ${r.status}: ${await r.text()}`);
+        // Status only: the response body can echo request details.
+        console.warn(`[dbx] SP token mint failed ${r.status}`);
       }
     } catch (e) {
       console.warn("[dbx] SP token mint error:", e instanceof Error ? e.message : e);
@@ -109,7 +110,9 @@ export async function resolveToken(req: Request, host?: string): Promise<string 
 
   if (oboFirst) {
     if (fwdToken) return fwdToken;
-    if (process.env.DATABRICKS_TOKEN) return process.env.DATABRICKS_TOKEN;
+    // A developer's own token only off-platform (a deployed app always has
+    // DATABRICKS_CLIENT_ID): there it would silently replace every viewer's identity.
+    if (!clientId && process.env.DATABRICKS_TOKEN) return process.env.DATABRICKS_TOKEN;
     if (host && clientId && clientSecret) return await mintSPToken(host, clientId, clientSecret);
     return undefined;
   }
@@ -119,7 +122,7 @@ export async function resolveToken(req: Request, host?: string): Promise<string 
     if (token) return token;
   }
   if (fwdToken) return fwdToken;
-  return process.env.DATABRICKS_TOKEN || undefined;
+  return !clientId ? process.env.DATABRICKS_TOKEN || undefined : undefined;
 }
 
 // Always the app's service principal, whatever DATABRICKS_AUTH_MODE says

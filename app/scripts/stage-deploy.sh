@@ -41,12 +41,12 @@ overrides = {
                  "FEEDBACK_SCHEMA", "APP_VERSION")
     if name in os.environ
 }
-# The serving schema follows the main schema unless set explicitly.
+# One schema per demo: the serving (Lakebase synced) tables and Submit Feedback
+# live in the main schema unless set explicitly.
 if "DATABRICKS_SCHEMA" in os.environ and "LAKEBASE_SERVING_SCHEMA" not in os.environ:
-    overrides["LAKEBASE_SERVING_SCHEMA"] = os.environ["DATABRICKS_SCHEMA"] + "_serving"
-# So does the feedback schema.
+    overrides["LAKEBASE_SERVING_SCHEMA"] = os.environ["DATABRICKS_SCHEMA"]
 if "DATABRICKS_SCHEMA" in os.environ and "FEEDBACK_SCHEMA" not in os.environ:
-    overrides["FEEDBACK_SCHEMA"] = os.environ["DATABRICKS_SCHEMA"] + "_feedback"
+    overrides["FEEDBACK_SCHEMA"] = os.environ["DATABRICKS_SCHEMA"]
 # The build's git SHA, stored with each feedback submission.
 if "APP_VERSION" not in os.environ:
     import subprocess

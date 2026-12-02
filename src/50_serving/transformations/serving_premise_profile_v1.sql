@@ -1,4 +1,4 @@
--- Contract: serving_premise_profile_v1
+-- Contract: serving_premise_profile_v1_src
 -- Key: premise_number (STRING). Grain: one row per premise that has a service
 -- point.
 -- Temporal: current state as of the build.
@@ -21,7 +21,7 @@
 -- Computed for every premise at once; a pick of one row among several uses a
 -- stable tie-break.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_premise_profile_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_premise_profile_v1_src
 COMMENT 'One row per premise with a service point: the premise drawer header, synced to Lakebase.'
 AS
 WITH cur_link AS (

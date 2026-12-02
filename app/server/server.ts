@@ -10,6 +10,7 @@ import { registerFeedback } from "./feedback";
 import { registerMapTerritory } from "./mapTerritory";
 import { registerBasemap } from "./basemap";
 import { registerDemoCast } from "./demoCast";
+import { securityHeaders } from "./routeGuards";
 
 // Lakebase loads whenever the app has its postgres resource (LAKEBASE_ENDPOINT,
 // app.yaml valueFrom; every target declares it): app state (/api/me) and
@@ -29,6 +30,15 @@ await createApp({
   async onPluginsReady(appkit) {
     // Submit Feedback uses the warehouse and a UC volume, not Lakebase.
     const appServer = (appkit as unknown as { server: { extend(fn: (app: import("express").Application) => void): void } }).server;
+    // Security headers on EVERY response. AppKit applies extensions after the
+    // plugin routes, so app.use() here would never run for /api/*; wrapping the
+    // app's handler (called per request once listen() starts) covers all of it.
+    appServer.extend((app) => {
+      const a = app as unknown as { handle: (req: unknown, res: import("express").Response, next?: unknown) => void };
+      const handle = a.handle.bind(app);
+      a.handle = (req, res, next) =>
+        securityHeaders(req as import("express").Request, res, () => handle(req, res, next));
+    });
     registerFeedback(appServer);
     // The basemap's tiles, from the basemap volume (not Lakebase).
     registerBasemap(appServer);

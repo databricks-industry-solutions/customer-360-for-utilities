@@ -1,4 +1,4 @@
--- Contract: serving_service_agreements_v1
+-- Contract: serving_service_agreements_v1_src
 -- Key: service_agreement_number (STRING). Grain: one row per service
 -- agreement (rate history) of an account, with the account's customer.
 -- Temporal: full history.
@@ -10,7 +10,7 @@
 -- rate_display_name, rate_schedule, effective_date, termination_date,
 -- is_current, termination_reason, source_version, built_at.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_service_agreements_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_service_agreements_v1_src
 COMMENT 'One row per service agreement (rate period) of an account, synced to Lakebase.'
 AS
 SELECT

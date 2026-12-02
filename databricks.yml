@@ -99,8 +99,11 @@ variables:
 
   # ── Runtime endpoints / secrets ───────────────────────────────────────
   llm_endpoint:
-    description: "Foundation Model API endpoint for verbatim generation (complaints/social/surveys)."
-    default: "databricks-meta-llama-3-1-8b-instruct"
+    description: "Unity Gateway model service (system.ai.<model>) for verbatim generation (complaints/social/surveys) and survey-theme classification. Never a databricks-* pay-per-token endpoint (asserted in check-release-config.py #8)."
+    default: "system.ai.meta-llama-3-1-8b-instruct"
+  feedback_reviewers_group:
+    description: "Optional account group whose members may read Submit Feedback (the app_feedback row filter); the app's service principal and the deployer always can. Grant them SELECT on app_feedback and READ VOLUME too."
+    default: ""
   llm_text:
     description: "\"on\" = LLM-generated complaint/social/survey text; \"off\" = fixed placeholders, no ai_query calls (set on fast-iteration targets, e.g. a gitignored 10k dev target: saves ~5 min per synthetic run)."
     default: "on"
@@ -216,20 +219,9 @@ resources:
       name: ${var.schema}
       catalog_name: ${var.catalog}
       properties: ${var.schema_properties}
-    # UC side of the Lakebase synced tables,
-    # kept out of the main schema. The serving_* source MVs pipe_serving
-    # builds still live in the main schema.
-    serving_schema:
-      name: ${var.schema}_serving
-      catalog_name: ${var.catalog}
-      properties: ${var.schema_properties}
-    # Submit Feedback: the app_feedback volume and
-    # table. Its own schema so the obo-mode viewer grant (SELECT on the main
-    # schema) never reaches feedback; only the app SP and reviewers get grants.
-    feedback_schema:
-      name: ${var.schema}_feedback
-      catalog_name: ${var.catalog}
-      properties: ${var.schema_properties}
+    # ONE schema per demo (some workspaces allow no more). The Lakebase synced
+    # tables (serving_*_v1, sourced from the serving_*_v1_src MVs) and Submit
+    # Feedback (app_feedback, row-filtered) live in demo_schema too.
 
 targets:
   dev:
@@ -282,7 +274,10 @@ targets:
       data_asset_tags: {}
       lakebase_custom_tags: []
       apply_data_asset_tags: "false"
-      schema_properties: {}
+      # The internal workspace's bound schema already carries the default
+      # properties (area/managed_by), which the governed policy accepts (only
+      # data-asset TAGS are rejected). An explicit {} plans a properties removal
+      # that UC rejects with 400 "Nothing to update" on the bound schema.
     # OBO needs the forwarded-token scopes on the app resource. Only this target
     # sets it; sp targets must omit it (an empty list trips a Terraform provider
     # []→null bug). Wired to the var so check-release-config.py confirms the

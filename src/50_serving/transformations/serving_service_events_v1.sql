@@ -1,4 +1,4 @@
--- Contract: serving_service_events_v1
+-- Contract: serving_service_events_v1_src
 -- Key: service_event_key (STRING = service_event_id). Grain: one row per
 -- service event (move-in, move-out, rate switch, meter swap) at a premise.
 -- Temporal: full history. is_premise_current_account is as of the build: the
@@ -14,11 +14,11 @@
 --     source_version, built_at
 --   sensitive: premise_number, account_id, account_number
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_service_events_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_service_events_v1_src
 COMMENT 'One row per service event (move-in, move-out, rate switch, meter swap) at a premise, synced to Lakebase.'
 AS
 WITH cur_link AS (
-  -- The premise's current account; same tie-break as serving_premise_profile_v1.
+  -- The premise's current account; same tie-break as serving_premise_profile_v1_src.
   SELECT premise_id, account_id
   FROM ${source_schema}.bridge_account_premise
   WHERE is_current

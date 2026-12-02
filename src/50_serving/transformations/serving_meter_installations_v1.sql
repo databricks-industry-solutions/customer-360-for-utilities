@@ -1,4 +1,4 @@
--- Contract: serving_meter_installations_v1
+-- Contract: serving_meter_installations_v1_src
 -- Key: meter_installation_number (STRING). Grain: one row per meter placement
 -- window on a service point (a swap closes one row and opens the next).
 -- Temporal: full history; is_current marks the installed meter.
@@ -14,7 +14,7 @@
 -- manufacturer, model_number, communication_protocol, meter_status,
 -- source_version, built_at.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_meter_installations_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_meter_installations_v1_src
 COMMENT 'One row per meter placement window on a service point: meter history, synced to Lakebase.'
 AS
 SELECT

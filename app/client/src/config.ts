@@ -7,4 +7,4 @@
 export const UTILITY_NAME = "Lakeshore Power & Light";
 
 // Product name shown in the top bar and browser tab.
-export const PRODUCT_NAME = "Customer 360";
+export const PRODUCT_NAME = "Customer 360 for Utilities";

@@ -7,6 +7,10 @@ import type { PointRow } from "../mapTypes";
 import type { GenieLogic } from "../genieTypes";
 import { GenieChart, GenieFeedback, GenieLogicPanel } from "./GenieAnswerParts";
 
+// Genie text can quote data; an image in it would make the browser request
+// an arbitrary URL (with whatever the URL carries). Render none.
+const NO_IMAGES = { img: () => null };
+
 // Starter prompts for the empty chat state — mirrors the Genie space's own
 // SAMPLE_QUESTIONS (app/setup/01_create_genie_space.py) so the two surfaces
 // stay consistent.
@@ -111,7 +115,7 @@ export function ChatAnswer({ turn, onAsk }: { turn: GenieTurn; onAsk?: (q: strin
       )}
       {text && (
         <div className="chat-a-text chat-a-md">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={NO_IMAGES}>{text}</ReactMarkdown>
         </div>
       )}
       {hasTable && (

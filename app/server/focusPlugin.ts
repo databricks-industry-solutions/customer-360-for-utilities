@@ -27,6 +27,7 @@ import { FOCUS_EXPLICIT_ID_CAP, FOCUS_GROUP_MAX_CELLS, FOCUS_SQL_MAX } from "../
 import { type GrainedFocusSummary, isValidGrain } from "./grainContract";
 import { base64ToBits, bitsToBase64, bitsToRows, cohortSpreads } from "../client/src/map/cohort";
 import { servedTerritory, type Territory } from "./mapTerritory";
+import { scopedSessionId } from "./routeGuards";
 import { MAX_COVER_TERMS, coverRows, coverSql, premiseIdsToBits } from "./focusRows";
 
 interface AttrFilters {
@@ -116,7 +117,7 @@ class FocusPlugin extends Plugin {
         const subjectKey = b.subjectKey || null;
         const grainSql = grain ? `'${grain}'` : "CAST(NULL AS STRING)";
         const subjectKeySql = subjectKey ? sqlStr(subjectKey) : "CAST(NULL AS STRING)";
-        const sid = b.sessionId;
+        const sid = scopedSessionId(req, b.sessionId);
         if (!sid || !SESSION_RE.test(sid)) {
           res.status(400).json({ error: "Missing or invalid 'sessionId'." });
           return;
@@ -157,7 +158,7 @@ class FocusPlugin extends Plugin {
           const c = await (version ? t?.forVersion(version) : t?.get())?.catch(() => null);
           return c && c.mode === "browser" ? c : null;
         };
-        const servingMap = `${catalog}.${schema}.serving_map_premise_v1`;
+        const servingMap = `${catalog}.${schema}.serving_map_premise_v1_src`;
         const VERSION_RE = /^[A-Za-z0-9_.-]{1,64}$/;
         // A sql cohort's rows of the client's build, read back after the write
         // (one more statement before the ack, so they are what was written).
@@ -423,7 +424,7 @@ class FocusPlugin extends Plugin {
     // Clear this session's cohort.
     router.post("/clear", async (req: Request, res: Response) => {
       try {
-        const sid = (req.body ?? {}).sessionId as string | undefined;
+        const sid = scopedSessionId(req, (req.body ?? {}).sessionId);
         if (!sid || !SESSION_RE.test(sid)) {
           res.status(400).json({ error: "Missing or invalid 'sessionId'." });
           return;
@@ -445,7 +446,7 @@ class FocusPlugin extends Plugin {
     // Cohort size + territory size + spatial extent (for "X of N" and frame-to-fit).
     router.get("/summary", async (req: Request, res: Response) => {
       try {
-        const sid = (req.query.sessionId as string | undefined) ?? "";
+        const sid = scopedSessionId(req, req.query.sessionId) ?? "";
         if (!sid || !SESSION_RE.test(sid)) {
           res.status(400).json({ error: "Missing or invalid 'sessionId'." });
           return;

@@ -1,4 +1,4 @@
--- Contract: serving_service_points_v1
+-- Contract: serving_service_points_v1_src
 -- Key: service_point_number (STRING). Grain: one row per service point.
 -- Temporal: current state; the current meter is meter_installation.is_current.
 -- Read by: GET /api/entity/premise/:premise_number → `service_points`.
@@ -8,7 +8,7 @@
 -- current_meter_number, meter_installed_date, installation_status,
 -- source_version, built_at.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_service_points_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_service_points_v1_src
 COMMENT 'One row per service point, with its current meter: the premise drawer service-point list, synced to Lakebase.'
 AS
 SELECT

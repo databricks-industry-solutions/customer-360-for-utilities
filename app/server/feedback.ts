@@ -1,6 +1,6 @@
 // Submit Feedback: POST /api/feedback stores an
 // annotated screenshot in a UC volume and one row in a Delta table, both in
-// the <schema>_feedback schema, always as the app service principal.
+// the demo's schema (row-filtered to the app SP and deployer), always as the app service principal.
 //
 // - The body is one binary envelope (client/src/feedback/envelope.ts): JSON metadata plus
 //   the PNG. AppKit's global JSON parser caps bodies at 1 MB, and a base64 PNG
@@ -123,11 +123,11 @@ export function warehouseStore(catalog: string, schema: string): FeedbackStore {
                        :actor_id AS actor_id, :user_email AS user_email, :message AS message,
                        :route AS route, parse_json(:app_context) AS app_context,
                        :app_version AS app_version, :screenshot_path AS screenshot_path,
-                       to_file(:screenshot_path) AS screenshot, :content_sha256 AS content_sha256) s
+                       :content_sha256 AS content_sha256) s
          ON t.feedback_id = s.feedback_id
          WHEN MATCHED AND t.actor_id = s.actor_id THEN UPDATE SET
            message = s.message, route = s.route, app_context = s.app_context, app_version = s.app_version,
-           screenshot_path = s.screenshot_path, screenshot = s.screenshot, content_sha256 = s.content_sha256
+           screenshot_path = s.screenshot_path, content_sha256 = s.content_sha256
          WHEN NOT MATCHED THEN INSERT *`,
         undefined,
         [

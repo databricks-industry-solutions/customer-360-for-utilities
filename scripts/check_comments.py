@@ -41,7 +41,7 @@ COLUMN_MAX = 200
 SKIP_TABLE = re.compile(r"^(__materialization_|event_log_)")
 
 # Objects whose rows are not one fixed entity: say what they hold instead.
-NO_FIXED_GRAIN: set[str] = {"serving_build", "serving_demo_config_v1", "curated_demo_config"}
+NO_FIXED_GRAIN: set[str] = {"serving_build", "serving_demo_config_v1_src", "serving_demo_config_v1", "curated_demo_config"}
 
 # Phrases that restate the name, the type, the join path or the mechanics.
 RESTATES = [

@@ -1,4 +1,4 @@
--- Contract: serving_customer_tenancies_v1
+-- Contract: serving_customer_tenancies_v1_src
 -- Key: tenancy_key (STRING, a hash of the row). Grain: one row per distinct
 -- (customer, premise, account, validity window) in hierarchy_version — every
 -- premise and account a customer has ever held, with when.
@@ -11,7 +11,7 @@
 --   public: tenancy_key, valid_from, valid_to, is_current, source_version, built_at
 --   sensitive: customer_number, premise_number, account_id
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_customer_tenancies_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_customer_tenancies_v1_src
 COMMENT 'One row per distinct customer, premise, account and validity window in the service hierarchy, synced to Lakebase.'
 AS
 WITH t AS (

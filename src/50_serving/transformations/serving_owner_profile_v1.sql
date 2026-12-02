@@ -1,4 +1,4 @@
--- Contract: serving_owner_profile_v1
+-- Contract: serving_owner_profile_v1_src
 -- Key: owner_number (STRING = dim_customer.customer_number of the owner party).
 -- Grain: one row per party that currently owns at least one premise.
 -- Temporal: current ownership (bridge_account_premise / bridge_premise_owner
@@ -15,7 +15,7 @@
 -- Computed for every owner at once. basis and display_name are one value per
 -- party (MIN, so the pick is deterministic).
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_owner_profile_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_owner_profile_v1_src
 COMMENT 'One row per current property owner: the owner drawer header, synced to Lakebase.'
 AS
 WITH portfolio AS (

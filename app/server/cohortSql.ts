@@ -1,7 +1,8 @@
 // Checks a user-supplied cohort query (an Ask the Map answer, or a saved
 // group's recipe) before /api/focus/set runs it as the app service principal,
 // which can read more than the curated schema (the feedback table, for one).
-// The query may only read the curated tables.
+// The query may only read the curated tables (CURATED_TABLES): the schema
+// also holds raw, serving and app tables, so membership is checked by name.
 //
 // The check is lexical, on the query with its comments and string literals
 // removed, and refuses what it does not model rather than guessing:
@@ -12,6 +13,8 @@
 //   - no table-valued functions, IDENTIFIER(), file paths, pipe syntax, AI or
 //     other functions that reach outside the warehouse.
 // Genie always writes fully qualified table names, so its answers pass.
+
+import { CURATED_TABLES } from "./curatedTables";
 
 const BLOCKED_FUNCTIONS = new Set([
   "identifier", "http_request", "remote_query", "secret", "try_secret", "list_secrets",
@@ -186,7 +189,7 @@ export function checkCohortSql(sql: string, catalog: string, schema: string): st
     if (parts.length !== 3 || parts[0] !== cat || parts[1] !== sch) {
       return `only ${catalog}.${schema} tables may be read (got ${t.parts.join(".")})`;
     }
-    if (blockedApp(parts[2])) return `${t.parts.join(".")} is not readable from a cohort`;
+    if (blockedApp(parts[2]) || !CURATED_TABLES.has(parts[2])) return `${t.parts.join(".")} is not readable from a cohort`;
     return null;
   };
 

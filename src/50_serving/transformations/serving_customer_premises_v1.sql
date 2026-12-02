@@ -1,4 +1,4 @@
--- Contract: serving_customer_premises_v1
+-- Contract: serving_customer_premises_v1_src
 -- Key: customer_premise_key (STRING = customer_number|premise_number).
 -- Grain: one row per premise a customer currently holds (any of its accounts).
 -- Temporal: current links (bridge_account_premise.is_current) as of the build.
@@ -11,7 +11,7 @@
 --   sensitive: customer_number, premise_number, service_address, service_city,
 --     service_state, latitude, longitude
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_customer_premises_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_customer_premises_v1_src
 COMMENT 'One row per premise a customer currently holds, with its address and location, synced to Lakebase.'
 AS
 WITH cur AS (

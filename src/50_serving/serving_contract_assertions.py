@@ -60,6 +60,9 @@ def load_manifest() -> list[dict]:
 manifest = load_manifest()
 for t in manifest:
     assert _COL.match(t["name"]) and all(_COL.match(c) for c in t["primary_key"]), t
+    # One schema per demo: the manifest names the published
+    # (synced) table; this gate checks its source MV, <name>_src, before the sync.
+    t["src"] = f"{t['name']}_src"
 
 # COMMAND ----------
 
@@ -80,16 +83,16 @@ for t in manifest:
     keys = ", ".join(t["primary_key"])
     nulls = " OR ".join(f"{c} IS NULL" for c in t["primary_key"])
     CHECKS.append(Check(
-        name=f"pk_not_null_{t['name']}",
-        sql=f"SELECT COUNT(*) FROM {t['name']} WHERE {nulls}",
+        name=f"pk_not_null_{t['src']}",
+        sql=f"SELECT COUNT(*) FROM {t['src']} WHERE {nulls}",
         severity="error",
-        description=f"No null ({keys}) in {t['name']}",
+        description=f"No null ({keys}) in {t['src']}",
     ))
     CHECKS.append(Check(
-        name=f"pk_unique_{t['name']}",
-        sql=f"SELECT COUNT(*) FROM (SELECT {keys} FROM {t['name']} GROUP BY {keys} HAVING COUNT(*) > 1)",
+        name=f"pk_unique_{t['src']}",
+        sql=f"SELECT COUNT(*) FROM (SELECT {keys} FROM {t['src']} GROUP BY {keys} HAVING COUNT(*) > 1)",
         severity="error",
-        description=f"No duplicate ({keys}) in {t['name']}",
+        description=f"No duplicate ({keys}) in {t['src']}",
     ))
 
 # ── 2. One build: every table carries serving_build's source_version ──────────
@@ -98,7 +101,7 @@ CHECKS.append(Check(
     name="one_source_version",
     sql="SELECT COUNT(*) FROM (" + " UNION ALL ".join(
         # An empty table (a sparse source on a small sample) has no version to check.
-        f"SELECT '{t['name']}' AS t FROM {t['name']} "
+        f"SELECT '{t['src']}' AS t FROM {t['src']} "
         f"HAVING COUNT(*) > 0 AND (COUNT(DISTINCT source_version) != 1 "
         f"OR MAX(source_version) != (SELECT source_version FROM serving_build))"
         for t in manifest
@@ -119,101 +122,101 @@ def reconcile(name: str, serving_sql: str, source_sql: str, description: str) ->
     ))
 
 
-reconcile("serving_premise_profile_v1",
-          "SELECT COUNT(*) FROM serving_premise_profile_v1",
+reconcile("serving_premise_profile_v1_src",
+          "SELECT COUNT(*) FROM serving_premise_profile_v1_src",
           "SELECT COUNT(DISTINCT p.premise_id) FROM dim_premise p JOIN dim_service_point sp ON sp.premise_id = p.premise_id",
           "One profile row per premise that has a service point")
-reconcile("serving_service_points_v1",
-          "SELECT COUNT(*) FROM serving_service_points_v1",
+reconcile("serving_service_points_v1_src",
+          "SELECT COUNT(*) FROM serving_service_points_v1_src",
           "SELECT COUNT(*) FROM dim_service_point sp JOIN dim_premise p ON p.premise_id = sp.premise_id",
           "One row per service point at a known premise")
-reconcile("serving_meter_installations_v1",
-          "SELECT COUNT(*) FROM serving_meter_installations_v1",
+reconcile("serving_meter_installations_v1_src",
+          "SELECT COUNT(*) FROM serving_meter_installations_v1_src",
           "SELECT COUNT(*) FROM meter_installation",
           "One row per meter installation: none dropped by the service-point join (both drawers read it)")
-reconcile("serving_bills_v1",
-          "SELECT COUNT(*) FROM serving_bills_v1",
+reconcile("serving_bills_v1_src",
+          "SELECT COUNT(*) FROM serving_bills_v1_src",
           "SELECT COUNT(*) FROM fact_customer_billing",
           "One row per billing line: payment and peer joins must not fan out, and the service-point join "
           "must not drop any (the customer drawer's bills read this table)")
-reconcile("serving_service_events_v1",
-          "SELECT COUNT(*) FROM serving_service_events_v1",
+reconcile("serving_service_events_v1_src",
+          "SELECT COUNT(*) FROM serving_service_events_v1_src",
           "SELECT COUNT(*) FROM fact_service_event se JOIN dim_premise p ON p.premise_id = se.premise_id",
           "One row per service event at a known premise")
-reconcile("serving_outage_impacts_v1",
-          "SELECT COUNT(*) FROM serving_outage_impacts_v1",
+reconcile("serving_outage_impacts_v1_src",
+          "SELECT COUNT(*) FROM serving_outage_impacts_v1_src",
           "SELECT COUNT(*) FROM fact_outage_customer_impact ci JOIN fact_outage_events o USING (outage_id) "
           "JOIN dim_premise p ON p.premise_id = ci.premise_id",
           "One row per outage impact at a known premise")
-reconcile("serving_complaints_v1",
-          "SELECT COUNT(*) FROM serving_complaints_v1",
+reconcile("serving_complaints_v1_src",
+          "SELECT COUNT(*) FROM serving_complaints_v1_src",
           "SELECT COUNT(*) FROM fact_customer_complaints",
           "One row per complaint, attributed to a premise or not")
-reconcile("serving_work_orders_v1",
-          "SELECT COUNT(*) FROM serving_work_orders_v1",
+reconcile("serving_work_orders_v1_src",
+          "SELECT COUNT(*) FROM serving_work_orders_v1_src",
           "SELECT COUNT(*) FROM fact_work_order wo JOIN dim_premise p ON p.premise_id = wo.premise_id",
           "One row per work order at a known premise")
-reconcile("serving_der_devices_v1",
-          "SELECT COUNT(*) FROM serving_der_devices_v1",
+reconcile("serving_der_devices_v1_src",
+          "SELECT COUNT(*) FROM serving_der_devices_v1_src",
           "SELECT COUNT(*) FROM (SELECT DISTINCT d.premise_id, d.device_type, d.device_subtype, "
           "d.system_size_kwh_or_dc, d.install_date FROM fact_der_adoption d JOIN dim_premise p ON p.premise_id = d.premise_id)",
           "One row per distinct DER device at a premise")
 
-reconcile("serving_account_profile_v1",
-          "SELECT COUNT(*) FROM serving_account_profile_v1",
+reconcile("serving_account_profile_v1_src",
+          "SELECT COUNT(*) FROM serving_account_profile_v1_src",
           "SELECT COUNT(*) FROM dim_account",
           "One row per account (account_current_premise must not fan out)")
-reconcile("serving_customer_premises_v1",
-          "SELECT COUNT(*) FROM serving_customer_premises_v1",
+reconcile("serving_customer_premises_v1_src",
+          "SELECT COUNT(*) FROM serving_customer_premises_v1_src",
           "SELECT COUNT(*) FROM (SELECT DISTINCT b.customer_id, b.premise_id FROM bridge_account_premise b "
           "JOIN dim_customer c ON c.customer_id = b.customer_id JOIN dim_premise p ON p.premise_id = b.premise_id "
           "WHERE b.is_current)",
           "One row per customer and currently held premise")
-reconcile("serving_customer_tenancies_v1",
-          "SELECT COUNT(*) FROM serving_customer_tenancies_v1",
+reconcile("serving_customer_tenancies_v1_src",
+          "SELECT COUNT(*) FROM serving_customer_tenancies_v1_src",
           "SELECT COUNT(*) FROM (SELECT DISTINCT h.customer_id, h.premise_id, h.account_id, h.valid_from, h.valid_to, h.is_current "
           "FROM hierarchy_version h JOIN dim_customer c ON c.customer_id = h.customer_id "
           "JOIN dim_premise p ON p.premise_id = h.premise_id)",
           "One row per distinct hierarchy tenancy")
-reconcile("serving_account_premise_links_v1",
-          "SELECT COUNT(*) FROM serving_account_premise_links_v1",
+reconcile("serving_account_premise_links_v1_src",
+          "SELECT COUNT(*) FROM serving_account_premise_links_v1_src",
           "SELECT SUM(GREATEST(n, 1)) FROM (SELECT a.account_id, COUNT(l.account_premise_link_id) AS n FROM dim_account a "
           "JOIN dim_customer c ON c.customer_id = a.customer_id "
           "LEFT JOIN bridge_account_premise l ON l.account_id = a.account_id GROUP BY a.account_id)",
           "One row per account link, or one for an unlinked account")
-reconcile("serving_customer_locations_v1",
-          "SELECT COUNT(*) FROM serving_customer_locations_v1",
+reconcile("serving_customer_locations_v1_src",
+          "SELECT COUNT(*) FROM serving_customer_locations_v1_src",
           "SELECT COUNT(*) FROM (SELECT DISTINCT a.customer_id, h.premise_id, sp.service_address, h.latitude, h.longitude "
           "FROM bridge_account_premise l JOIN dim_account a ON a.account_id = l.account_id "
           "JOIN dim_customer c ON c.customer_id = a.customer_id JOIN dim_premise_h3 h ON h.premise_id = l.premise_id "
           "LEFT JOIN dim_service_point sp ON sp.premise_id = l.premise_id)",
           "One row per distinct customer location")
-reconcile("serving_active_outages_v1",
-          "SELECT COUNT(*) FROM serving_active_outages_v1",
+reconcile("serving_active_outages_v1_src",
+          "SELECT COUNT(*) FROM serving_active_outages_v1_src",
           "SELECT COUNT(*) FROM (SELECT DISTINCT customer_id, premise_id FROM hierarchy_version WHERE is_current) cur "
           "JOIN dim_customer c ON c.customer_id = cur.customer_id "
           "JOIN fact_active_outage_customer_impact i ON i.premise_id = cur.premise_id AND i.still_out "
           "JOIN fact_active_outage_event e ON e.active_outage_id = i.active_outage_id",
           "One row per customer and still-out impact at a current premise")
-reconcile("serving_service_agreements_v1",
-          "SELECT COUNT(*) FROM serving_service_agreements_v1",
+reconcile("serving_service_agreements_v1_src",
+          "SELECT COUNT(*) FROM serving_service_agreements_v1_src",
           "SELECT COUNT(*) FROM dim_service_agreement sa JOIN dim_account a ON a.account_id = sa.account_id "
           "JOIN dim_customer c ON c.customer_id = a.customer_id",
           "One row per service agreement of a known account")
-reconcile("serving_owner_profile_v1",
-          "SELECT COUNT(*) FROM serving_owner_profile_v1",
+reconcile("serving_owner_profile_v1_src",
+          "SELECT COUNT(*) FROM serving_owner_profile_v1_src",
           "SELECT COUNT(DISTINCT bpo.party_id) FROM bridge_premise_owner bpo "
           "JOIN dim_customer c ON c.customer_id = bpo.party_id WHERE bpo.is_current",
           "One row per party that currently owns a premise")
-reconcile("serving_owner_portfolio_v1",
-          "SELECT COUNT(*) FROM serving_owner_portfolio_v1",
+reconcile("serving_owner_portfolio_v1_src",
+          "SELECT COUNT(*) FROM serving_owner_portfolio_v1_src",
           "SELECT COUNT(*) FROM bridge_premise_owner bpo JOIN dim_customer c ON c.customer_id = bpo.party_id "
           "JOIN dim_premise p ON p.premise_id = bpo.premise_id JOIN dim_premise_h3 h ON h.premise_id = bpo.premise_id "
           "WHERE bpo.is_current AND EXISTS (SELECT 1 FROM dim_service_point sp WHERE sp.premise_id = bpo.premise_id)",
           "One row per currently owned premise with a service point and a location (the current-tenant join "
           "must not fan out)")
-reconcile("serving_search_index_v1",
-          "SELECT COUNT(*) FROM serving_search_index_v1",
+reconcile("serving_search_index_v1_src",
+          "SELECT COUNT(*) FROM serving_search_index_v1_src",
           "SELECT (SELECT COUNT(*) FROM bridge_account_premise b JOIN dim_account a ON a.account_id = b.account_id "
           "JOIN dim_customer c ON c.customer_id = b.customer_id JOIN dim_premise p ON p.premise_id = b.premise_id "
           "JOIN dim_premise_h3 h ON h.premise_id = b.premise_id WHERE b.is_current "
@@ -221,21 +224,21 @@ reconcile("serving_search_index_v1",
           "+ (SELECT COUNT(*) FROM dim_customer WHERE customer_type = 'commercial_parent' AND customer_name IS NOT NULL)",
           "One search row per currently linked account (with a service point and location) and per named "
           "commercial_parent org")
-reconcile("serving_demo_config_v1",
-          "SELECT COUNT(*) FROM serving_demo_config_v1",
+reconcile("serving_demo_config_v1_src",
+          "SELECT COUNT(*) FROM serving_demo_config_v1_src",
           "SELECT COUNT(*) FROM curated_demo_config",
           "The demo config's one row")
-reconcile("serving_program_reference_v1",
-          "SELECT COUNT(*) FROM serving_program_reference_v1",
+reconcile("serving_program_reference_v1_src",
+          "SELECT COUNT(*) FROM serving_program_reference_v1_src",
           "SELECT COUNT(*) FROM dim_program",
           "One row per program (the enrollment join must not fan out)")
-reconcile("serving_map_premise_v1",
-          "SELECT COUNT(*) FROM serving_map_premise_v1",
+reconcile("serving_map_premise_v1_src",
+          "SELECT COUNT(*) FROM serving_map_premise_v1_src",
           "SELECT COUNT(*) FROM dim_premise_h3 h3 JOIN bridge_account_premise l "
           "ON l.premise_id = h3.premise_id AND l.is_current JOIN dim_customer c ON c.customer_id = l.customer_id",
           "One map row per occupied premise (the score / complaint / outage joins must not fan out)")
-reconcile("serving_map_premise_theme_v1",
-          "SELECT COUNT(*) FROM serving_map_premise_theme_v1",
+reconcile("serving_map_premise_theme_v1_src",
+          "SELECT COUNT(*) FROM serving_map_premise_theme_v1_src",
           "SELECT COUNT(*) FROM (SELECT DISTINCT o.premise_id, fc.sub_category "
           "FROM (SELECT h3.premise_id, l.customer_id FROM dim_premise_h3 h3 JOIN bridge_account_premise l "
           "ON l.premise_id = h3.premise_id AND l.is_current JOIN dim_customer c ON c.customer_id = l.customer_id) o "
@@ -250,8 +253,8 @@ reconcile("serving_map_premise_theme_v1",
           "WHERE fc.sub_category IS NOT NULL "
           "AND fc.complaint_date BETWEEN DATE_SUB(cfg.as_of_date, cfg.complaint_window_days) AND cfg.as_of_date)",
           "One row per occupied premise and theme with an in-window complaint by its customer or pinned to it")
-reconcile("serving_map_premise_program_v1",
-          "SELECT COUNT(*) FROM serving_map_premise_program_v1 WHERE customer_enrolled OR premise_enrolled",
+reconcile("serving_map_premise_program_v1_src",
+          "SELECT COUNT(*) FROM serving_map_premise_program_v1_src WHERE customer_enrolled OR premise_enrolled",
           "SELECT COUNT(*) FROM (SELECT DISTINCT o.premise_id, fpe.program_id "
           "FROM (SELECT h3.premise_id, l.customer_id FROM dim_premise_h3 h3 JOIN bridge_account_premise l "
           "ON l.premise_id = h3.premise_id AND l.is_current JOIN dim_customer c ON c.customer_id = l.customer_id) o "
@@ -264,8 +267,8 @@ reconcile("serving_map_premise_program_v1",
           "WHERE fpe.enrollment_status IN ('active', 'completed'))",
           "One row per occupied premise and program it or its customer is enrolled in (DER-only rows are "
           "checked by map_program_rows_have_a_reason)")
-reconcile("serving_map_active_outage_v1",
-          "SELECT COUNT(*) FROM serving_map_active_outage_v1",
+reconcile("serving_map_active_outage_v1_src",
+          "SELECT COUNT(*) FROM serving_map_active_outage_v1_src",
           "SELECT COUNT(*) FROM fact_active_outage_customer_impact i "
           "JOIN fact_active_outage_event e ON e.active_outage_id = i.active_outage_id "
           "JOIN dim_premise_h3 h3 ON h3.premise_id = i.premise_id "
@@ -280,38 +283,38 @@ def shape(name: str, sql: str, description: str) -> None:
 
 
 # Derived tables (top-N, best-per-device, SCD2 deltas): their structure, not a count.
-shape("serving_recommendations_v1",
-      "SELECT COUNT(*) FROM (SELECT account_number FROM serving_recommendations_v1 GROUP BY account_number "
+shape("serving_recommendations_v1_src",
+      "SELECT COUNT(*) FROM (SELECT account_number FROM serving_recommendations_v1_src GROUP BY account_number "
       "HAVING COUNT(*) > 5 OR MIN(rank) != 1 OR MAX(rank) != COUNT(*))",
       "At most 5 recommendations per account, ranked 1..n")
-shape("serving_der_opportunities_v1",
-      "SELECT COUNT(*) FROM (SELECT account_number, device_type FROM serving_der_opportunities_v1 "
+shape("serving_der_opportunities_v1_src",
+      "SELECT COUNT(*) FROM (SELECT account_number, device_type FROM serving_der_opportunities_v1_src "
       "GROUP BY ALL HAVING COUNT(*) > 1)",
       "At most one program opportunity per account and device type")
-shape("serving_profile_changes_v1",
-      "SELECT COUNT(*) FROM serving_profile_changes_v1 WHERE customer_number IS NULL OR effective_from IS NULL "
+shape("serving_profile_changes_v1_src",
+      "SELECT COUNT(*) FROM serving_profile_changes_v1_src WHERE customer_number IS NULL OR effective_from IS NULL "
       "OR (entity = 'account') != (account_number IS NOT NULL)",
       "Every change has a customer and a time; account changes, and only they, name an account")
 
 # A new manifest table must come with its reconciliation (or, for a derived
 # table, a shape check).
-_unchecked = [t["name"] for t in manifest
-              if not any(c.name in (f"rowcount_{t['name']}", f"shape_{t['name']}") for c in CHECKS)]
+_unchecked = [t["src"] for t in manifest
+              if not any(c.name in (f"rowcount_{t['src']}", f"shape_{t['src']}") for c in CHECKS)]
 assert not _unchecked, f"add a reconcile() or shape() check for: {_unchecked}"
 
 # ── 4. Current vs history ─────────────────────────────────────────────────────
 
 CHECKS.append(Check(
     name="meter_one_current_per_service_point",
-    sql="SELECT COUNT(*) FROM (SELECT service_point_number FROM serving_meter_installations_v1 "
+    sql="SELECT COUNT(*) FROM (SELECT service_point_number FROM serving_meter_installations_v1_src "
         "WHERE is_current GROUP BY 1 HAVING COUNT(*) > 1)",
     severity="error",
     description="At most one current meter per service point",
 ))
 CHECKS.append(Check(
     name="service_point_current_meter_matches_history",
-    sql="SELECT COUNT(*) FROM serving_service_points_v1 sp "
-        "LEFT JOIN serving_meter_installations_v1 mi ON mi.service_point_number = sp.service_point_number AND mi.is_current "
+    sql="SELECT COUNT(*) FROM serving_service_points_v1_src sp "
+        "LEFT JOIN serving_meter_installations_v1_src mi ON mi.service_point_number = sp.service_point_number AND mi.is_current "
         "WHERE sp.current_meter_number IS DISTINCT FROM mi.meter_number",
     severity="error",
     description="A service point's current meter is the current row of its meter history",
@@ -320,8 +323,8 @@ CHECKS.append(Check(
     name="premise_scoped_tables_have_premise",
     sql="SELECT " + " + ".join(
         f"(SELECT COUNT(*) FROM {t} WHERE premise_number IS NULL)"
-        for t in ("serving_service_points_v1", "serving_bills_v1", "serving_service_events_v1",
-                  "serving_outage_impacts_v1", "serving_work_orders_v1", "serving_der_devices_v1")
+        for t in ("serving_service_points_v1_src", "serving_bills_v1_src", "serving_service_events_v1_src",
+                  "serving_outage_impacts_v1_src", "serving_work_orders_v1_src", "serving_der_devices_v1_src")
     ),
     severity="error",
     description="Rows the premise drawer reads by premise_number all have one (complaints may be unattributed)",
@@ -335,14 +338,14 @@ CHECKS.append(Check(
 
 CHECKS.append(Check(
     name="map_customer_premise_count",
-    sql="SELECT COUNT(*) FROM serving_map_premise_v1 m JOIN (SELECT customer_id, COUNT(*) AS n "
-        "FROM serving_map_premise_v1 GROUP BY customer_id) x USING (customer_id) WHERE m.customer_premise_count != x.n",
+    sql="SELECT COUNT(*) FROM serving_map_premise_v1_src m JOIN (SELECT customer_id, COUNT(*) AS n "
+        "FROM serving_map_premise_v1_src GROUP BY customer_id) x USING (customer_id) WHERE m.customer_premise_count != x.n",
     severity="error",
     description="customer_premise_count is the customer's number of territory premises",
 ))
 CHECKS.append(Check(
     name="map_program_rows_have_a_reason",
-    sql="SELECT COUNT(*) FROM serving_map_premise_program_v1 "
+    sql="SELECT COUNT(*) FROM serving_map_premise_program_v1_src "
         "WHERE NOT (customer_enrolled OR premise_enrolled OR has_der)",
     severity="error",
     description="Every map program row is an enrolment or a detected DER device",
@@ -350,8 +353,8 @@ CHECKS.append(Check(
 CHECKS.append(Check(
     name="map_child_rows_have_a_premise",
     sql="SELECT " + " + ".join(
-        f"(SELECT COUNT(*) FROM {t} x LEFT ANTI JOIN serving_map_premise_v1 m ON m.premise_id = x.premise_id)"
-        for t in ("serving_map_premise_theme_v1", "serving_map_premise_program_v1", "serving_map_active_outage_v1")
+        f"(SELECT COUNT(*) FROM {t} x LEFT ANTI JOIN serving_map_premise_v1_src m ON m.premise_id = x.premise_id)"
+        for t in ("serving_map_premise_theme_v1_src", "serving_map_premise_program_v1_src", "serving_map_active_outage_v1_src")
     ),
     severity="error",
     description="Theme, program and active-outage map rows all belong to a territory premise",
@@ -368,7 +371,7 @@ _SERVING_CELLS = """
          SUM(outage_minutes_premise_90d) AS s_out_p, SUM(complaints_premise_90d) AS n_pinned,
          SUM(CASE WHEN risk_tier IN ('high', 'elevated') THEN 1 ELSE 0 END) AS n_risk,
          SUM(CASE WHEN is_currently_out THEN 1 ELSE 0 END) AS n_out
-  FROM serving_map_premise_v1
+  FROM serving_map_premise_v1_src
   LATERAL VIEW explode(map(5, h3_res5, 6, h3_res6, 7, h3_res7, 8, h3_res8, 9, h3_res9)) AS r, h3
   GROUP BY r, h3"""
 _SOURCE_CELLS = f"""
@@ -411,7 +414,7 @@ CHECKS.append(Check(
     sql=f"SELECT (SELECT COUNT(*) FROM (({_SERVING_CELLS}) EXCEPT ALL ({_SOURCE_CELLS}))) "
         f"+ (SELECT COUNT(*) FROM (({_SOURCE_CELLS}) EXCEPT ALL ({_SERVING_CELLS})))",
     severity="error",
-    description="Per-cell premise-grain sums of serving_map_premise_v1 equal exec_map_cells' sums from the "
+    description="Per-cell premise-grain sums of serving_map_premise_v1_src equal exec_map_cells' sums from the "
                 "curated tables, at H3 res 5-9",
 ))
 
@@ -425,7 +428,7 @@ _SERVING_CUST = """
   WITH rep AS (
       SELECT r, h3, customer_id, MIN(premise_id) AS premise_id,
            MAX(complaints_customer_90d) AS n_c, MAX(complaints_unmapped_90d) AS n_u
-    FROM serving_map_premise_v1
+    FROM serving_map_premise_v1_src
     LATERAL VIEW explode(map(5, h3_res5, 6, h3_res6, 7, h3_res7, 8, h3_res8, 9, h3_res9)) AS r, h3
     GROUP BY r, h3, customer_id
   )
@@ -433,7 +436,7 @@ _SERVING_CUST = """
   GROUP BY r, h3 HAVING SUM(n_c) > 0
   UNION ALL
   SELECT rep.r, rep.h3, t.sub_category, SUM(t.complaints_customer), SUM(t.complaints_unmapped)
-  FROM rep JOIN serving_map_premise_theme_v1 t ON t.premise_id = rep.premise_id
+  FROM rep JOIN serving_map_premise_theme_v1_src t ON t.premise_id = rep.premise_id
   GROUP BY rep.r, rep.h3, t.sub_category HAVING SUM(t.complaints_customer) > 0"""
 _SOURCE_CUST = f"""
   WITH cu AS (

@@ -1125,18 +1125,18 @@ COLUMN_COMMENTS.update(RAW_COLUMN_COMMENTS)
 # Serving columns computed in the serving SQL (the rest inherit their source
 # column's comment). The v1 SQL is frozen, so they're set here.
 SERVING_COLUMN_COMMENTS = {
-    "serving_account_profile_v1": {
+    "serving_account_profile_v1_src": {
         "has_header": "True when the account has a current premise, service point and customer, so the drawer can show its header.",
         "high_user_flag": "Average monthly kWh at this account's own premise above the 75th percentile of similar premises.",
         "complaint_risk_pct": "Predicted chance of a complaint in the next 30 days, in percent (0–100).",
         "ev_probability_pct": "Predicted chance the premise has an electric vehicle, in percent (0–100).",
         "ev_likely_flag": "Likely has an EV: ev_probability_pct of 50 or more.",
     },
-    "serving_premise_profile_v1": {
+    "serving_premise_profile_v1_src": {
         "pv_probability_pct": "Predicted chance the premise has rooftop solar, in percent (0–100).",
         "pv_likely_flag": "Likely has rooftop solar: the model's probability at or above the threshold chosen at scoring time (not a fixed 50%).",
     },
-    "serving_map_premise_v1": {
+    "serving_map_premise_v1_src": {
         "is_currently_out": "The premise is in an active outage right now.",
         "complaints_customer_90d": "Complaints by the premise's customer in the last 90 days, all their premises included (the customer-grain complaint layer).",
         "complaints_premise_90d": "Complaints tied to this premise in the last 90 days (the premise-grain complaint layer).",
@@ -1146,16 +1146,16 @@ SERVING_COLUMN_COMMENTS = {
         "customer_premise_count": "Premises the customer has in the territory; above 1, the map counts the customer once per cell.",
         "attention_score": "Priority for the map's dot order and top list: payment-stressed 4, high churn risk 3, complaints in 90 days up to 5, 3+ hours out in 90 days 2, critical care 2.",
     },
-    "serving_map_premise_program_v1": {
+    "serving_map_premise_program_v1_src": {
         "has_der": "The premise has a device of the kind the program targets (EV, rooftop solar, heat pump or smart thermostat).",
     },
-    "serving_service_events_v1": {
+    "serving_service_events_v1_src": {
         "is_premise_current_account": "The event's account is the premise's current account; false marks a previous customer's event.",
     },
-    "serving_recommendations_v1": {
+    "serving_recommendations_v1_src": {
         "relevance_score": "How well the program fits this account (higher first): points for matching usage, heating fuel, engagement, building envelope or a detected device.",
     },
-    "serving_owner_portfolio_v1": {
+    "serving_owner_portfolio_v1_src": {
         "tenancy_type": "owner_occupied | tenant | commercial | vacant (no current occupant).",
     },
 }
@@ -1168,37 +1168,37 @@ SERVING_COLUMN_COMMENTS = {
 # header, main source first) and takes the first source that has it, even if
 # that source cleared it on purpose. The explicit entries above win.
 SERVING_SOURCES = {
-    "serving_account_premise_links_v1": ["dim_account", "dim_customer", "bridge_account_premise", "dim_premise", "dim_service_point"],
-    "serving_account_profile_v1": ["dim_account", "account_current_premise", "dim_customer", "dim_premise", "dim_service_point", "bridge_account_premise", "bridge_customer_hierarchy", "fact_customer_billing", "peer_monthly_usage_benchmark", "curated_demo_config"],
-    "serving_active_outages_v1": ["hierarchy_version", "dim_customer", "fact_active_outage_customer_impact", "fact_active_outage_event"],
-    "serving_bills_v1": ["fact_customer_billing", "fact_payment_history", "dim_service_point", "dim_premise", "dim_account", "peer_monthly_usage_benchmark"],
-    "serving_complaints_v1": ["fact_customer_complaints", "dim_premise", "dim_account", "dim_customer", "curated_demo_config"],
-    "serving_customer_locations_v1": ["bridge_account_premise", "dim_account", "dim_customer", "dim_premise_h3", "dim_service_point"],
-    "serving_customer_premises_v1": ["bridge_account_premise", "dim_customer", "dim_premise", "dim_service_point", "dim_premise_h3"],
-    "serving_customer_tenancies_v1": ["hierarchy_version", "dim_customer", "dim_premise"],
-    "serving_demo_config_v1": ["curated_demo_config"],
-    "serving_der_devices_v1": ["fact_der_adoption", "dim_premise"],
-    "serving_der_opportunities_v1": ["dim_account", "account_current_premise", "fact_der_adoption", "fact_program_enrollment", "dim_program"],
-    "serving_map_active_outage_v1": ["fact_active_outage_customer_impact", "fact_active_outage_event", "serving_map_premise_v1", "dim_customer"],
-    "serving_map_premise_program_v1": ["serving_map_premise_v1", "dim_program", "fact_program_enrollment", "fact_der_adoption"],
-    "serving_map_premise_theme_v1": ["serving_map_premise_v1", "fact_customer_complaints", "curated_demo_config"],
-    "serving_map_premise_v1": ["dim_premise_h3", "bridge_account_premise", "dim_account", "dim_customer", "fact_customer_complaints", "fact_outage_customer_impact", "fact_program_enrollment", "fact_active_outage_customer_impact", "curated_demo_config"],
-    "serving_meter_installations_v1": ["meter_installation", "dim_service_point", "dim_premise", "dim_meter"],
-    "serving_outage_impacts_v1": ["fact_outage_customer_impact", "fact_outage_events", "dim_premise", "dim_customer"],
-    "serving_owner_portfolio_v1": ["bridge_premise_owner", "bridge_account_premise", "dim_customer", "dim_premise", "dim_service_point", "dim_premise_h3", "dim_account", "fact_customer_billing", "curated_demo_config"],
-    "serving_owner_profile_v1": ["bridge_premise_owner", "bridge_account_premise", "dim_customer", "dim_service_point", "fact_customer_billing", "curated_demo_config"],
-    "serving_premise_profile_v1": ["dim_premise", "dim_service_point", "bridge_account_premise", "bridge_premise_owner", "dim_account", "dim_customer", "fact_der_adoption"],
-    "serving_profile_changes_v1": ["dim_customer_history", "dim_account_history", "dim_customer", "dim_account"],
-    "serving_program_reference_v1": ["dim_program", "fact_program_enrollment"],
-    "serving_recommendations_v1": ["dim_account", "account_current_premise", "fact_program_enrollment", "fact_der_adoption", "dim_customer", "dim_premise", "dim_program"],
-    "serving_search_index_v1": ["bridge_account_premise", "dim_account", "dim_customer", "dim_premise", "dim_service_point", "dim_premise_h3"],
-    "serving_service_agreements_v1": ["dim_service_agreement", "dim_account", "dim_customer", "dim_rate_schedule"],
-    "serving_service_events_v1": ["fact_service_event", "dim_premise", "dim_account", "bridge_account_premise"],
-    "serving_service_points_v1": ["dim_service_point", "dim_premise", "meter_installation"],
-    "serving_work_orders_v1": ["fact_work_order", "dim_premise", "dim_customer"],
+    "serving_account_premise_links_v1_src": ["dim_account", "dim_customer", "bridge_account_premise", "dim_premise", "dim_service_point"],
+    "serving_account_profile_v1_src": ["dim_account", "account_current_premise", "dim_customer", "dim_premise", "dim_service_point", "bridge_account_premise", "bridge_customer_hierarchy", "fact_customer_billing", "peer_monthly_usage_benchmark", "curated_demo_config"],
+    "serving_active_outages_v1_src": ["hierarchy_version", "dim_customer", "fact_active_outage_customer_impact", "fact_active_outage_event"],
+    "serving_bills_v1_src": ["fact_customer_billing", "fact_payment_history", "dim_service_point", "dim_premise", "dim_account", "peer_monthly_usage_benchmark"],
+    "serving_complaints_v1_src": ["fact_customer_complaints", "dim_premise", "dim_account", "dim_customer", "curated_demo_config"],
+    "serving_customer_locations_v1_src": ["bridge_account_premise", "dim_account", "dim_customer", "dim_premise_h3", "dim_service_point"],
+    "serving_customer_premises_v1_src": ["bridge_account_premise", "dim_customer", "dim_premise", "dim_service_point", "dim_premise_h3"],
+    "serving_customer_tenancies_v1_src": ["hierarchy_version", "dim_customer", "dim_premise"],
+    "serving_demo_config_v1_src": ["curated_demo_config"],
+    "serving_der_devices_v1_src": ["fact_der_adoption", "dim_premise"],
+    "serving_der_opportunities_v1_src": ["dim_account", "account_current_premise", "fact_der_adoption", "fact_program_enrollment", "dim_program"],
+    "serving_map_active_outage_v1_src": ["fact_active_outage_customer_impact", "fact_active_outage_event", "serving_map_premise_v1_src", "dim_customer"],
+    "serving_map_premise_program_v1_src": ["serving_map_premise_v1_src", "dim_program", "fact_program_enrollment", "fact_der_adoption"],
+    "serving_map_premise_theme_v1_src": ["serving_map_premise_v1_src", "fact_customer_complaints", "curated_demo_config"],
+    "serving_map_premise_v1_src": ["dim_premise_h3", "bridge_account_premise", "dim_account", "dim_customer", "fact_customer_complaints", "fact_outage_customer_impact", "fact_program_enrollment", "fact_active_outage_customer_impact", "curated_demo_config"],
+    "serving_meter_installations_v1_src": ["meter_installation", "dim_service_point", "dim_premise", "dim_meter"],
+    "serving_outage_impacts_v1_src": ["fact_outage_customer_impact", "fact_outage_events", "dim_premise", "dim_customer"],
+    "serving_owner_portfolio_v1_src": ["bridge_premise_owner", "bridge_account_premise", "dim_customer", "dim_premise", "dim_service_point", "dim_premise_h3", "dim_account", "fact_customer_billing", "curated_demo_config"],
+    "serving_owner_profile_v1_src": ["bridge_premise_owner", "bridge_account_premise", "dim_customer", "dim_service_point", "fact_customer_billing", "curated_demo_config"],
+    "serving_premise_profile_v1_src": ["dim_premise", "dim_service_point", "bridge_account_premise", "bridge_premise_owner", "dim_account", "dim_customer", "fact_der_adoption"],
+    "serving_profile_changes_v1_src": ["dim_customer_history", "dim_account_history", "dim_customer", "dim_account"],
+    "serving_program_reference_v1_src": ["dim_program", "fact_program_enrollment"],
+    "serving_recommendations_v1_src": ["dim_account", "account_current_premise", "fact_program_enrollment", "fact_der_adoption", "dim_customer", "dim_premise", "dim_program"],
+    "serving_search_index_v1_src": ["bridge_account_premise", "dim_account", "dim_customer", "dim_premise", "dim_service_point", "dim_premise_h3"],
+    "serving_service_agreements_v1_src": ["dim_service_agreement", "dim_account", "dim_customer", "dim_rate_schedule"],
+    "serving_service_events_v1_src": ["fact_service_event", "dim_premise", "dim_account", "bridge_account_premise"],
+    "serving_service_points_v1_src": ["dim_service_point", "dim_premise", "meter_installation"],
+    "serving_work_orders_v1_src": ["fact_work_order", "dim_premise", "dim_customer"],
 }
 
-for _t in sorted(SERVING_SOURCES, key=lambda t: t != "serving_map_premise_v1"):
+for _t in sorted(SERVING_SOURCES, key=lambda t: t != "serving_map_premise_v1_src"):
     if _t not in taggable_tables:
         continue
     _cols = [f.name for f in spark.table(_t).schema.fields]

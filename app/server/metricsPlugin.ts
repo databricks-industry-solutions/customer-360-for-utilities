@@ -12,6 +12,7 @@
 import { Plugin, toPlugin, type IAppRouter, type PluginManifest } from "@databricks/appkit";
 import type { Request, Response } from "express";
 import { parse as parseYaml } from "yaml";
+import { publicError } from "./routeGuards";
 import { resolveHost, resolveToken, runStatement, resolveCatalog, resolveSchema } from "./dbx";
 
 const METRIC_VIEW_LIKE = "metric_%";
@@ -106,7 +107,7 @@ class MetricsCatalogPlugin extends Plugin {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[metrics/catalog] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
   }

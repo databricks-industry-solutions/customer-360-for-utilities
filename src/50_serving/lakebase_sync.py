@@ -26,10 +26,11 @@
 
 import json
 import os
+import re
 import time
 
 from databricks.sdk import WorkspaceClient
-from databricks.sdk.errors import NotFound
+from databricks.sdk.errors import BadRequest, NotFound
 from databricks.sdk.service import postgres as pg
 
 dbutils.widgets.text("catalog", "")
@@ -43,7 +44,11 @@ project = dbutils.widgets.get("project")
 timeout_s = int(dbutils.widgets.get("timeout_minutes")) * 60
 assert catalog and schema and project, "catalog, schema and project are required"
 
-serving_schema = f"{schema}_serving"           # UC schema == Postgres schema
+# One UC schema per demo: the synced tables live beside
+# their sources in the main schema. The source MVs are named <name>_src so the
+# synced table keeps the published <name> (UC schema == Postgres schema).
+serving_schema = schema
+SOURCE_SUFFIX = "_src"
 branch = f"{project}/branches/production"
 
 
@@ -75,9 +80,34 @@ def get_synced(t: str):
         return None
 
 
+def drop_v1_2_view(t: str) -> bool:
+    """v1.2.0 kept the synced tables in their own schema, so its serving views
+    took the names the synced tables take here. Drop such a view once its
+    <name>_src replacement exists (the pipeline no longer builds it, but leaves
+    it in place)."""
+    rows = spark.sql(
+        f"SELECT table_type FROM `{catalog}`.information_schema.tables "
+        f"WHERE table_schema = '{schema}' AND table_name = '{t}'").collect()
+    if not rows or rows[0].table_type != "MATERIALIZED_VIEW":
+        return False
+    if not spark.catalog.tableExists(f"`{catalog}`.`{schema}`.`{t}{SOURCE_SUFFIX}`"):
+        return False
+    print(f"dropping {t}: a v1.2.0 serving view, replaced by {t}{SOURCE_SUFFIX}")
+    spark.sql(f"DROP MATERIALIZED VIEW `{catalog}`.`{schema}`.`{t}`")
+    return True
+
+
 existing, missing = {}, []
 for t in tables:
-    st = get_synced(t["name"])
+    try:
+        st = get_synced(t["name"])
+    except BadRequest:
+        # The name is taken by something that isn't a synced table.
+        if not drop_v1_2_view(t["name"]):
+            raise
+        st = None
+    if st is None:
+        drop_v1_2_view(t["name"])  # a no-op unless a v1.2.0 view holds the name
     (missing.append(t) if st is None else existing.__setitem__(t["name"], st))
 
 pipeline_ids = {st.status.pipeline_id for st in existing.values() if st.status and st.status.pipeline_id}
@@ -102,7 +132,7 @@ def wait_for_pipeline_id(t: str) -> str:
 # 1. Create what's missing.
 for t in missing:
     spec = pg.SyncedTableSyncedTableSpec(
-        source_table_full_name=f"{catalog}.{schema}.{t['name']}",
+        source_table_full_name=f"{catalog}.{schema}.{t['name']}{SOURCE_SUFFIX}",
         primary_key_columns=t["primary_key"],
         scheduling_policy=pg.SyncedTableSyncedTableSpecSyncedTableSchedulingPolicy.SNAPSHOT,
         branch=branch,
@@ -182,7 +212,9 @@ for pid in sorted(pipeline_ids):
 
 # 3. Retired versions still in the serving schema (information only).
 listed = {t["name"] for t in tables}
-present = {r.tableName for r in spark.sql(f"SHOW TABLES IN `{catalog}`.`{serving_schema}`").collect()}
+# The main schema holds every other table too: only published serving names count.
+present = {r.tableName for r in spark.sql(f"SHOW TABLES IN `{catalog}`.`{serving_schema}`").collect()
+           if re.fullmatch(r"serving_[a-z0-9_]+_v[0-9]+", r.tableName)}
 extra = sorted(present - listed)
 if extra:
     print(f"NOTE: synced tables not in the manifest (retire them by hand): {extra}")

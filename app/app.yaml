@@ -46,15 +46,15 @@ env:
   # target; the server exposes it to the browser via GET /api/config/client.
   - name: DATABRICKS_AUTH_MODE
     value: sp
-  # Postgres schema holding the synced serving tables (= <schema>_serving).
+  # Postgres schema holding the synced serving tables (= the main schema).
   # stage-deploy.sh derives it from DATABRICKS_SCHEMA unless set explicitly.
   - name: LAKEBASE_SERVING_SCHEMA
-    value: customer_360_serving
-  # UC schema holding the Submit Feedback volume + table (= <schema>_feedback).
+    value: customer_360
+  # UC schema holding the Submit Feedback volume + table (= the main schema).
   # stage-deploy.sh derives it from
   # DATABRICKS_SCHEMA unless set explicitly.
   - name: FEEDBACK_SCHEMA
-    value: customer_360_feedback
+    value: customer_360
   # Git SHA of the build, stamped by stage-deploy.sh; stored with each feedback.
   - name: APP_VERSION
     value: unknown

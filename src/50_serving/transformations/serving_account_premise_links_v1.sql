@@ -1,4 +1,4 @@
--- Contract: serving_account_premise_links_v1
+-- Contract: serving_account_premise_links_v1_src
 -- Key: account_link_key (STRING = account_number|account_premise_link_id, or
 -- account_number|- for an account with no premise link). Grain: one row per
 -- account-premise link of a customer's accounts, current and closed, plus one
@@ -15,7 +15,7 @@
 --   sensitive: customer_number, account_number, parent_account_number,
 --     premise_id, premise_number, service_address, service_city, service_state
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_account_premise_links_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_account_premise_links_v1_src
 COMMENT 'One row per premise link of an account (or one per unlinked account), current and closed, synced to Lakebase.'
 AS
 SELECT

@@ -1,4 +1,4 @@
--- Contract: serving_der_devices_v1
+-- Contract: serving_der_devices_v1_src
 -- Key: der_device_key (STRING, a hash of the premise and the device's
 -- attributes). Grain: one row per distinct DER device installed at a premise
 -- (solar stays with the house; fact_der_adoption can list a device once per
@@ -11,7 +11,7 @@
 --     system_size_kwh_or_dc, install_date, source_version, built_at
 --   sensitive: premise_number
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_der_devices_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_der_devices_v1_src
 COMMENT 'One row per distinct DER device installed at a premise, synced to Lakebase.'
 AS
 WITH devices AS (

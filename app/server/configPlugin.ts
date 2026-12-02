@@ -12,7 +12,8 @@
 import { Plugin, toPlugin, type IAppRouter, type PluginManifest } from "@databricks/appkit";
 import type { Request, Response } from "express";
 import { readFileSync } from "node:fs";
-import { getWarehouseState, resolveCatalog, resolveHost, resolveSchema, resolveToken } from "./dbx";
+import { resolveSpToken, getWarehouseState, resolveCatalog, resolveHost, resolveSchema, resolveToken } from "./dbx";
+import { publicError } from "./routeGuards";
 import type { WorkspaceResources, BakedResources } from "../client/src/docs/workspaceLinks";
 
 export type AuthMode = "sp" | "obo";
@@ -39,13 +40,14 @@ class ConfigPlugin extends Plugin {
     });
 
     // State of the app's SQL warehouse, for the warehouse-direct routes'
-    // cold-start indicator (see dbx.getWarehouseState). Runs as the same
-    // identity those routes use.
+    // cold-start indicator (see dbx.getWarehouseState). Always read as the
+    // app's service principal: the warehouses API is disabled for consumer-only
+    // viewers (no workspace-access), and the state isn't sensitive.
     router.get("/warehouse", async (req: Request, res: Response) => {
       res.setHeader("Cache-Control", "no-store");
       try {
         const host = resolveHost();
-        const token = await resolveToken(req, host);
+        const token = (await resolveSpToken(host)) ?? (await resolveToken(req, host));
         const warehouseId = process.env.DATABRICKS_WAREHOUSE_ID;
         if (!host || !token || !warehouseId) {
           res.status(500).json({ error: "Workspace auth or DATABRICKS_WAREHOUSE_ID unavailable." });
@@ -68,7 +70,8 @@ class ConfigPlugin extends Plugin {
       try {
         res.json(workspaceResources());
       } catch (e) {
-        res.status(500).json({ error: e instanceof Error ? e.message : String(e) });
+        console.error("[config] error:", e instanceof Error ? e.message : String(e));
+        res.status(500).json({ error: publicError(e) });
       }
     });
   }
@@ -98,8 +101,8 @@ export function workspaceResources(): WorkspaceResources {
     workspaceId: process.env.DATABRICKS_WORKSPACE_ID || null,
     catalog: resolveCatalog(),
     schema,
-    servingSchema: process.env.LAKEBASE_SERVING_SCHEMA || `${schema}_serving`,
-    feedbackSchema: process.env.FEEDBACK_SCHEMA || `${schema}_feedback`,
+    servingSchema: process.env.LAKEBASE_SERVING_SCHEMA || schema,
+    feedbackSchema: process.env.FEEDBACK_SCHEMA || schema,
     warehouseId: process.env.DATABRICKS_WAREHOUSE_ID || null,
     genieSpaceId: process.env.DATABRICKS_GENIE_SPACE_ID || null,
     appName: process.env.DATABRICKS_APP_NAME || null,

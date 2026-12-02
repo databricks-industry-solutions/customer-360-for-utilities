@@ -1,4 +1,4 @@
--- Contract: serving_search_index_v1
+-- Contract: serving_search_index_v1_src
 -- Key: search_key (STRING = 'account:' || account_number, or 'org:' ||
 -- customer_number for a commercial_parent).
 -- Grain: one row per account currently linked to a premise (with a service
@@ -18,7 +18,7 @@
 -- city, name) joined by U+001F, which a search term can't contain, so a
 -- substring of search_text is a substring of one field. Ranking reads the fields themselves.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_search_index_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_search_index_v1_src
 COMMENT 'One row per searchable account or commercial parent org, for the top-bar search, synced to Lakebase.'
 AS
 WITH premise_base AS (

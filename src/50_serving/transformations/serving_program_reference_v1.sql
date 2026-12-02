@@ -1,4 +1,4 @@
--- Contract: serving_program_reference_v1
+-- Contract: serving_program_reference_v1_src
 -- Key: program_id (STRING, dim_program.program_id).
 -- Grain: one row per DSM program, active or closed (the route filters on
 -- program_status).
@@ -12,7 +12,7 @@
 -- Every program, active or not (the route keeps Active ones): n_enrolled is the customers
 -- with an active or completed enrollment.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_program_reference_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_program_reference_v1_src
 COMMENT 'One row per DSM program with its enrollment count, synced to Lakebase.'
 AS
 WITH enrolled AS (

@@ -1,13 +1,13 @@
--- Contract: serving_map_premise_theme_v1
+-- Contract: serving_map_premise_theme_v1_src
 -- Key: premise_theme_key (STRING = premise_id|sub_category). Grain: one row
--- per occupied premise (as serving_map_premise_v1) × complaint sub_category
+-- per occupied premise (as serving_map_premise_v1_src) × complaint sub_category
 -- with at least one in-window complaint, filed by the premise's current
 -- customer or pinned to the premise.
 -- Temporal: the 90-day complaint window ending at curated_demo_config.as_of_date.
 -- Read by: GET /api/map/territory → the browser's complaint-theme
 -- filter, theme-scoped complaint counts and the dominant theme per cell
 -- (exec_map_cells.sql's complaint_theme / cell_themes / cell_*_complaints).
--- Sources: serving_map_premise_v1, fact_customer_complaints,
+-- Sources: serving_map_premise_v1_src, fact_customer_complaints,
 -- curated_demo_config; serving_build.
 -- Columns (classification): all public.
 --   complaints_customer: the current customer's complaints of this theme (a
@@ -17,7 +17,7 @@
 --   complaints_unmapped: the current customer's complaints of this theme with
 --     no premise.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_map_premise_theme_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_map_premise_theme_v1_src
 COMMENT 'One row per occupied premise and complaint theme with an in-window complaint, synced to Lakebase for the browser map.'
 AS
 WITH cfg AS (
@@ -32,7 +32,7 @@ complaints_90d AS (
 ),
 occupied AS (
   -- The territory's premises and their current customer (one definition).
-  SELECT premise_id, CAST(customer_id AS BIGINT) AS customer_id FROM serving_map_premise_v1
+  SELECT premise_id, CAST(customer_id AS BIGINT) AS customer_id FROM serving_map_premise_v1_src
 ),
 by_customer AS (
   SELECT customer_id, sub_category,

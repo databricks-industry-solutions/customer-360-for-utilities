@@ -1,4 +1,4 @@
--- Contract: serving_active_outages_v1
+-- Contract: serving_active_outages_v1_src
 -- Key: customer_impact_key (STRING = customer_number|impact_id). Grain: one
 -- row per customer × still-out impact at a premise the customer currently
 -- holds (hierarchy_version.is_current), with the outage event's attributes.
@@ -12,7 +12,7 @@
 -- minutes_out_so_far, priority_restoration_flag, cause_code, weather_category,
 -- crew_status, n_customers_out, source_version, built_at.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_active_outages_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_active_outages_v1_src
 COMMENT 'One row per customer and still-out outage impact at a premise it currently holds, synced to Lakebase.'
 AS
 WITH cur AS (

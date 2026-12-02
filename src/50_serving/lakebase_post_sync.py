@@ -70,7 +70,7 @@ for t in manifest:
         trgm = [c.endswith(" " + TRGM) for c in cols]
         assert all(trgm) or not any(trgm), f"{t['name']}: mixed gin_trgm_ops index {cols!r}"
 
-serving_schema = f"{schema}_serving"           # UC schema == Postgres schema
+serving_schema = schema                       # one UC schema per demo; UC schema == Postgres schema
 branch = f"{project}/branches/production"
 w = WorkspaceClient()
 

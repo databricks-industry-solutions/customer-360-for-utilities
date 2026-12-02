@@ -1,4 +1,4 @@
--- Contract: serving_recommendations_v1
+-- Contract: serving_recommendations_v1_src
 -- Key: recommendation_key (STRING = account_number|program_id). Grain: one row
 -- per account × recommended program, the top 5 by relevance (then rebate,
 -- then program_id).
@@ -11,7 +11,7 @@
 -- rebate_amount_usd, avg_annual_kwh_saved, relevance_score, rank,
 -- source_version, built_at.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_recommendations_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_recommendations_v1_src
 COMMENT 'One row per account and recommended program, the top 5 by relevance, synced to Lakebase.'
 AS
 WITH acct AS (

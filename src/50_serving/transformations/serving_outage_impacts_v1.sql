@@ -1,4 +1,4 @@
--- Contract: serving_outage_impacts_v1
+-- Contract: serving_outage_impacts_v1_src
 -- Key: impact_id (STRING). Grain: one row per outage's impact on one premise
 -- (service point), with the outage's attributes.
 -- Temporal: full history.
@@ -13,7 +13,7 @@
 --     source_version, built_at
 --   sensitive: premise_number, customer_number
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_outage_impacts_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_outage_impacts_v1_src
 COMMENT 'One row per outage impact on a premise, with the outage attributes, synced to Lakebase.'
 AS
 SELECT

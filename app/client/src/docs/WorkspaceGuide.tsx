@@ -45,9 +45,8 @@ const SECTIONS: { title: string; assets: Asset[] }[] = [
   {
     title: "Data",
     assets: [
-      { ref: "schema", label: "Main schema", what: "Every table below, in Catalog Explorer: lineage, history, permissions and sample data." },
-      { ref: "schema/serving", label: "Lakebase synced tables", what: "The synced copies of the serving tables, as Unity Catalog sees them." },
-      { ref: "schema/feedback", label: "Feedback schema", what: "What people send with Feedback: one row per submission." },
+      { ref: "schema", label: "Main schema", what: "Every table below, in Catalog Explorer: lineage, history, permissions and sample data. The Lakebase synced tables (serving_*_v1) are here too, beside the serving_*_v1_src views they copy." },
+      { ref: "table/app_feedback", label: "Feedback table", what: "What people send with Feedback: one row per submission, visible only to the app, its deployer and the feedback reviewers group." },
       { ref: "volume/feedback/app_feedback", label: "Feedback screenshots", what: "The screenshot attached to each submission." },
       { ref: "volume/main/basemap", label: "Basemap tiles", what: "The map's basemap tiles, which the app serves itself." },
     ],

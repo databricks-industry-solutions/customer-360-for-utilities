@@ -1,4 +1,4 @@
--- Contract: serving_work_orders_v1
+-- Contract: serving_work_orders_v1_src
 -- Key: work_order_id (STRING). Grain: one row per field-service work order at
 -- a premise. customer_number is null when no customer was resolved.
 -- Temporal: full history.
@@ -9,7 +9,7 @@
 --     scheduled_at, completed_at, source_version, built_at
 --   sensitive: premise_number, customer_number
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_work_orders_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_work_orders_v1_src
 COMMENT 'One row per field-service work order at a premise, synced to Lakebase.'
 AS
 SELECT

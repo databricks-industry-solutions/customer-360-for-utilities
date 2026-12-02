@@ -12,6 +12,7 @@
 
 import { Plugin, toPlugin, type IAppRouter, type PluginManifest } from "@databricks/appkit";
 import type { Request, Response } from "express";
+import { publicError } from "./routeGuards";
 import { resolveHost, resolveToken, runStatement, resolveCatalog, resolveSchema } from "./dbx";
 
 const LAYERS = ["curated", "raw", "ml", "app"] as const;
@@ -137,7 +138,7 @@ class DataModelPlugin extends Plugin {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[data-model/erd] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
 
@@ -168,7 +169,7 @@ class DataModelPlugin extends Plugin {
         const rows = await runStatement(host, token, warehouseId, `
           SELECT table_name, table_type, comment
           FROM ${catalog}.information_schema.tables
-          WHERE table_schema = '${schema}' AND NOT startswith(table_name, '__')
+          WHERE table_schema = '${schema}' AND left(table_name, 2) <> '__'  -- not startswith(): returns no rows when pushed into information_schema
           ORDER BY table_name
         `);
         const data: SchemaTable[] = rows.map((r) => ({
@@ -182,7 +183,7 @@ class DataModelPlugin extends Plugin {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[data-model/tables] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
   }

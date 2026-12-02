@@ -1,6 +1,6 @@
--- Contract: serving_map_premise_program_v1
+-- Contract: serving_map_premise_program_v1_src
 -- Key: premise_program_key (STRING = premise_id|program_id). Grain: one row
--- per occupied premise (as serving_map_premise_v1) × program where the current
+-- per occupied premise (as serving_map_premise_v1_src) × program where the current
 -- customer is enrolled, the premise is enrolled, or the premise has the DER
 -- device the program targets. Absent = none of the three.
 -- Temporal: enrollments with status active/completed and DER as of the build.
@@ -8,17 +8,17 @@
 -- (exec_map_program_cells.sql: customer- vs premise-grain enrolment) and the
 -- program dots (geniePlugin buildProgramAdoption: is_enrolled, has_der).
 -- Eligibility (customer_class = the program's customer_segment) is derived in
--- the browser from serving_program_reference_v1, so it isn't stored here.
--- Sources: serving_map_premise_v1, dim_program,
+-- the browser from serving_program_reference_v1_src, so it isn't stored here.
+-- Sources: serving_map_premise_v1_src, dim_program,
 -- fact_program_enrollment, fact_der_adoption; serving_build.
 -- Columns (classification): all public.
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_map_premise_program_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_map_premise_program_v1_src
 COMMENT 'One row per occupied premise and program it or its current customer is enrolled in, or whose DER device it has, synced to Lakebase for the browser map.'
 AS
 WITH occupied AS (
   -- The territory's premises and their current customer (one definition).
-  SELECT premise_id, CAST(customer_id AS BIGINT) AS customer_id FROM serving_map_premise_v1
+  SELECT premise_id, CAST(customer_id AS BIGINT) AS customer_id FROM serving_map_premise_v1_src
 ),
 -- The DER device each program targets: geniePlugin buildProgramAdoption's CASE.
 program_der AS (

@@ -63,7 +63,8 @@ SELECT
     WHEN qr.score >= 6                THEN 'neutral'
     ELSE                                    'negative'
   END                                                                AS comment_sentiment,
-  -- Theme tag via ai_classify, reusing raw_customer_complaint_event.sql's
+  -- Theme tag via ai_query on the llm_endpoint model (ai_classify's model
+  -- can't be routed through Unity Gateway), reusing raw_customer_complaint_event.sql's
   -- category taxonomy for a consistent vocabulary across the app. Only ever
   -- runs on the ~5% of NPS responses that have a comment (~1-2K rows), so
   -- the per-refresh cost is a small fraction of the complaint-text ai_query
@@ -74,10 +75,13 @@ SELECT
     WHEN '${llm_text}' = 'off' THEN element_at(
       ARRAY('billing', 'outage', 'service_quality', 'customer_service', 'billing_process', 'program'),
       CAST(pmod(xxhash64(qr.response_id), 6) AS INT) + 1)
-    ELSE ai_classify(
-      qr.comment_text,
-      ARRAY('billing', 'outage', 'service_quality', 'customer_service', 'billing_process', 'program')
-    )
+    -- The model's label (theme_answer, one call per comment, below); an answer
+    -- naming none of the six falls back to the deterministic theme.
+    ELSE coalesce(
+      nullif(qr.theme_answer, ''),
+      element_at(
+        ARRAY('billing', 'outage', 'service_quality', 'customer_service', 'billing_process', 'program'),
+        CAST(pmod(xxhash64(qr.response_id), 6) AS INT) + 1))
   END                                                                AS comment_theme,
   -- Cross-vendor NULL columns.
   CAST(NULL AS STRING)                                                AS interaction_id,
@@ -88,7 +92,19 @@ SELECT
   CAST(NULL AS INT)                                                   AS sqm_empathy_score,
   CAST(NULL AS INT)                                                   AS sqm_knowledge_score,
   current_timestamp()                                                 AS _ingested_at
-FROM ${surveys_schema}.raw_qualtrics_response qr
+FROM (
+  -- One ai_query per commented response. The first label the answer names
+  -- (the longer labels first, so 'billing_process' is not read as 'billing').
+  SELECT r.*,
+    CASE WHEN r.comment_text IS NOT NULL AND '${llm_text}' <> 'off' THEN regexp_extract(
+      replace(lower(ai_query('${llm_endpoint}', CONCAT(
+        'Classify this utility customer survey comment into exactly one theme. ',
+        'Answer with only the label, one of: billing, outage, service_quality, ',
+        'customer_service, billing_process, program.\n\nComment: ', r.comment_text))), ' ', '_'),
+      '(billing_process|customer_service|service_quality|billing|outage|program)', 1)
+    END AS theme_answer
+  FROM ${surveys_schema}.raw_qualtrics_response r
+) qr
 
 UNION ALL
 

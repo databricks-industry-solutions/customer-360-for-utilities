@@ -10,6 +10,7 @@ import { dataModelPlugin } from "../../server/dataModelPlugin";
 import { focusPlugin } from "../../server/focusPlugin";
 import { geniePlugin } from "../../server/geniePlugin";
 import { metricsPlugin } from "../../server/metricsPlugin";
+import { scopedSessionId } from "../../server/routeGuards";
 
 const HOST = "https://test.cloud.databricks.com";
 const ENV = {
@@ -86,7 +87,7 @@ describe("config plugin: workspace", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       host: HOST, workspaceId: "test-workspace-id", catalog: "test_catalog", schema: "test_schema",
-      servingSchema: "test_schema_serving", feedbackSchema: "test_schema_feedback",
+      servingSchema: "test_schema", feedbackSchema: "test_schema",
       warehouseId: "wh-test", genieSpaceId: "space-test", appName: "my-app", baked: null,
     });
   });
@@ -158,7 +159,7 @@ describe("data-model plugin", () => {
       { name: "metric_usage", type: "METRIC_VIEW", comment: null },
     ] });
     expect(statements[0]).toContain("table_schema = 'test_schema'");
-    expect(statements[0]).toContain("NOT startswith(table_name, '__')");
+    expect(statements[0]).toContain("left(table_name, 2) <> '__'");
     await app.get("/api/data-model/tables");
     expect(statements).toHaveLength(1); // cached
     await app.get("/api/data-model/tables?refresh=1");
@@ -203,10 +204,12 @@ describe("metrics plugin", () => {
 describe("focus plugin", () => {
   it("GET /api/focus/summary is inactive for a session with no cohort", async () => {
     await using app = await createTestApp({ plugins: [focusPlugin()], env: ENV });
-    const res = await app.get("/api/focus/summary?sessionId=sess-1");
+    const res = await app.get("/api/focus/summary?sessionId=sess-1", { headers: { "x-forwarded-user": "user-1" } });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ active: false, cohortCustomers: 0 });
-    expect(statements.some((s) => s.includes("test_catalog.test_schema.app_focus_set") && s.includes("'sess-1'"))).toBe(true);
+    // The stored session id is scoped to the actor (routeGuards.scopedSessionId).
+    const scoped = scopedSessionId({ headers: { "x-forwarded-user": "user-1" } } as any, "sess-1")!;
+    expect(statements.some((s) => s.includes("test_catalog.test_schema.app_focus_set") && s.includes(`'${scoped}'`))).toBe(true);
   });
 
   it.each(["", "x' OR '1'='1", "a;b"])("rejects session id %j without running SQL", async (sid) => {

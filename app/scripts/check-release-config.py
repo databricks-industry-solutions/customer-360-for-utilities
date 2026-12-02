@@ -22,6 +22,8 @@ Invariants:
       app_access_permissions groups (plus the deployer's own CAN_MANAGE), and none
       is `users` / `account users` unless app_access_allow_all_users == "true" —
       which must be "false" on "external"
+  #8  llm_endpoint is a Unity Gateway model service (catalog.schema.service,
+      e.g. system.ai.<model>), never a databricks-* pay-per-token endpoint
 
 It also cross-checks that the app resource's rendered `user_api_scopes` equals
 the `app_user_api_scopes` variable value (guards a future mis-wire of the field).
@@ -126,6 +128,11 @@ def check_target(target: str, profile: str) -> list:
         fails.append(f"#6 target {target!r} must be sp (got {mode!r}); only 'internal' is obo")
     # #7 — app access = PII clearance.
     fails.extend(check_app_access(target, d))
+    # #8 — every LLM call goes through Unity Gateway: a system.ai (or other
+    # UC model service) name, never a databricks-* pay-per-token endpoint.
+    llm = (var(d, "llm_endpoint") or "").strip()
+    if not llm or llm.startswith("databricks-") or llm.count(".") != 2:
+        fails.append(f"#8 llm_endpoint must be a Unity Gateway model service <catalog>.<schema>.<service> (got {llm!r})")
     # cross-check the field is actually wired to the variable.
     if rendered_app_scopes is not None and list(rendered_app_scopes) != list(scopes):
         fails.append(

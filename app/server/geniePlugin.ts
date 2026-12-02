@@ -21,6 +21,7 @@ import { sendJson } from "./compressJson";
 import { signCohortSql } from "./cohortSig";
 import { FOCUS_SQL_MAX } from "../client/src/focusLimits";
 import { resolveHost, resolveToken, runStatement, resolveCatalog, resolveSchema, sleep } from "./dbx";
+import { limitPerActor, publicError, QUESTION_MAX, scopedSessionId } from "./routeGuards";
 
 // Poll every 1 s, backing off to 5 s (Genie's guidance is 1–5 s with
 // backoff). Answers usually land in 10–40 s. The wait stays under the Apps
@@ -80,7 +81,8 @@ export function sqlStr(v: string): string {
 function fillParams(sql: string, raws: Record<string, string>): string {
   let out = sql;
   for (const [name, raw] of Object.entries(raws)) {
-    out = out.replace(new RegExp(`:${name}\\b`, "g"), raw);
+    // A replacer function, so `$&` / `$'` in a raw value stay literal.
+    out = out.replace(new RegExp(`:${name}\\b`, "g"), () => raw);
   }
   return out;
 }
@@ -102,9 +104,16 @@ class GeniePlugin extends Plugin {
   name = "genie";
 
   injectRoutes(router: IAppRouter): void {
+    // Per-actor limits: an ask runs a Genie conversation plus an enrichment
+    // statement; the map routes each run one or more warehouse statements.
+    // Each map route has its own budget: one camera settle can call several.
+    router.use("/ask", limitPerActor(20));
+    for (const route of ["/points", "/cells", "/program-cells", "/active-outage-cells", "/active-outage-points", "/group"]) {
+      router.use(route, limitPerActor(240));
+    }
     router.post("/ask", async (req: Request, res: Response) => {
       try {
-        const { question, conversationId, sessionId } = (req.body ?? {}) as {
+        const { question, conversationId, sessionId: clientSessionId } = (req.body ?? {}) as {
           question?: string;
           conversationId?: string;
           sessionId?: string;
@@ -117,12 +126,17 @@ class GeniePlugin extends Plugin {
           res.status(400).json({ error: "Missing 'question'." });
           return;
         }
+        if (question.length > QUESTION_MAX) {
+          res.status(400).json({ error: `Questions are limited to ${QUESTION_MAX} characters.` });
+          return;
+        }
         // The focus group (if active) is prepended as a labeled segment Genie
         // defaults to, but can compare against or step outside of when the
         // question says so.
         const catalog = resolveCatalog();
         // A new conversation always gets the cohort; a follow-up only when it
         // changed (Genie keeps the earlier message's context).
+        const sessionId = scopedSessionId(req, clientSessionId);
         const focusContext = buildFocusContext(catalog, sessionId);
         const askQuestion =
           (req.body?.includeFocus === false ? "" : focusContext) +
@@ -158,7 +172,7 @@ class GeniePlugin extends Plugin {
         }
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/ask] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
 
@@ -179,7 +193,8 @@ class GeniePlugin extends Plugin {
           `${host}/api/2.0/genie/spaces/${spaceId}/conversations/${conversationId}/messages/${messageId}/attachments/${attachmentId}/download-visualization`,
           { headers: { Authorization: `Bearer ${token}` } });
         if (!r.ok) { res.status(r.status === 404 ? 404 : 502).json({ error: "Chart unavailable." }); return; }
-        res.setHeader("Content-Type", r.headers.get("content-type") ?? "image/png");
+        // Always a PNG, never the upstream type (nosniff is set app-wide).
+        res.setHeader("Content-Type", "image/png");
         // A message's chart doesn't change.
         res.setHeader("Cache-Control", "private, max-age=86400");
         res.send(Buffer.from(await r.arrayBuffer()));
@@ -242,7 +257,7 @@ class GeniePlugin extends Plugin {
           issueFlags: b.issueFlags as string | undefined,
           complaintTheme: b.complaint_theme as string | undefined,
           programId: b.program_id as string | undefined,
-          sessionId: b.sessionId as string | undefined,
+          sessionId: scopedSessionId(req, b.sessionId),
           limit: Number(b.limit) || 35000,
           sample: b.sample === "uniform" ? "uniform" : "attention",
         });
@@ -250,7 +265,7 @@ class GeniePlugin extends Plugin {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/points] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
 
@@ -276,14 +291,14 @@ class GeniePlugin extends Plugin {
           engagementTiers: b.engagementTiers as string | undefined,
           issueFlags: b.issueFlags as string | undefined,
           complaintTheme: b.complaint_theme as string | undefined,
-          sessionId: b.sessionId as string | undefined,
+          sessionId: scopedSessionId(req, b.sessionId),
           grain: b.grain as string | undefined,
         });
         await sendJson(req, res, { cells, count: cells.length });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/cells] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
 
@@ -315,7 +330,7 @@ class GeniePlugin extends Plugin {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/program-cells] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
 
@@ -341,7 +356,7 @@ class GeniePlugin extends Plugin {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/active-outage-cells] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
 
@@ -365,7 +380,7 @@ class GeniePlugin extends Plugin {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/active-outage-points] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
 
@@ -388,7 +403,7 @@ class GeniePlugin extends Plugin {
           host, token,
           warehouseId: process.env.DATABRICKS_WAREHOUSE_ID,
           catalog: resolveCatalog(),
-          sessionId: b.sessionId as string | undefined,
+          sessionId: scopedSessionId(req, b.sessionId),
           accountNumbers: Array.isArray(b.accountNumbers) ? (b.accountNumbers as unknown[]).map(String) : undefined,
           bounds: b.south != null ? {
             south: Number(b.south), north: Number(b.north),
@@ -404,7 +419,7 @@ class GeniePlugin extends Plugin {
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error("[genie/group] error:", msg);
-        res.status(500).json({ error: msg });
+        res.status(500).json({ error: publicError(e) });
       }
     });
   }
@@ -1193,6 +1208,11 @@ export async function askGenie(args: {
     mid = j.message_id ?? j.message?.id;
   }
 
+  // Ids from Genie's responses go into URL paths below: accept only id-shaped values.
+  if (!GENIE_ID_RE.test(String(cid)) || !GENIE_ID_RE.test(String(mid))) {
+    throw new Error("Genie returned an unexpected conversation or message id.");
+  }
+
   // 2) Poll the message until it finishes.
   const deadline = Date.now() + POLL_TIMEOUT_MS;
   let msg: any;
@@ -1234,6 +1254,7 @@ export async function askGenie(args: {
   }
   const vizAttachmentId: string | undefined = attachments.find((a) => a.viz?.query_attachment_id === qAtt.attachment_id)?.attachment_id;
   const aid = qAtt.attachment_id;
+  if (!GENIE_ID_RE.test(String(aid))) throw new Error("Genie returned an unexpected attachment id.");
   const rr = await fetch(`${base}/conversations/${cid}/messages/${mid}/attachments/${aid}/query-result`, { headers });
   if (!rr.ok) throw new Error(`query-result ${rr.status}: ${await rr.text()}`);
   const rj: any = await rr.json();

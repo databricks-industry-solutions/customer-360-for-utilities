@@ -1,4 +1,4 @@
--- Contract: serving_customer_locations_v1
+-- Contract: serving_customer_locations_v1_src
 -- Key: customer_location_key (STRING = customer_number|premise_id|address
 -- hash). Grain: one row per distinct (premise, address, location) a customer's
 -- accounts have ever been linked to.
@@ -11,7 +11,7 @@
 --   public: customer_location_key, premise_id, source_version, built_at
 --   sensitive: customer_number, service_address, latitude, longitude
 
-CREATE OR REFRESH MATERIALIZED VIEW serving_customer_locations_v1
+CREATE OR REFRESH MATERIALIZED VIEW serving_customer_locations_v1_src
 COMMENT 'One row per distinct premise location a customer has ever been linked to, synced to Lakebase.'
 AS
 WITH locs AS (

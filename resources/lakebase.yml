@@ -3,9 +3,9 @@
 # `production` branch and its auto-created primary endpoint are used.
 #
 # Serving tables are synced from UC materialized views built by pipe_serving
-# (SNAPSHOT mode, bin-packed into one sync pipeline). The UC side of each synced
-# table lives in the ${var.schema}_serving schema (databricks.yml); the Postgres
-# side is schema "${var.schema}_serving" in database databricks_postgres.
+# (SNAPSHOT mode, bin-packed into one sync pipeline). One schema per demo: the
+# serving_*_v1_src MVs and the serving_*_v1 synced tables both live in ${var.schema};
+# the Postgres side is schema "${var.schema}" in database databricks_postgres.
 
 resources:
   postgres_projects:
